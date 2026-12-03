@@ -805,6 +805,9 @@ Work left for after the planned phases.
 - [x] The pipeline list's shader scan at every byte (D189, 2026-11-28): Harmonix's packed `./xbox_shaders` put a third
       of The Beatles: Rock Band's containers (and some of Rock Band 2's) off a dword; the scan found 2,374 of its 4,358
       programs, now all (Rock Band 2: 1,290 -> 1,458).
+- [ ] The ambient occlusion's copies also before blended draws that test no depth (D-next, 2026-12-02;
+      `native_x_renderer_ao_spare_untested`, off): GH Warriors of Rock's light effects over the band. Left: the
+      measurement, then the other games with D188 (GH Van Halen, GH Metallica, Smash Hits).
 - [x] The ambient occlusion spares the light of translucent draws (D188, 2026-11-27): the view's surfaces copied
       before each run of translucent draws, the occlusion taking only the surface's share where the depth is still the
       copy's (`native_x_renderer_ao_spare_translucent`, on). GH Van Halen: the crowd under the light beams and the band

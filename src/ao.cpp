@@ -45,7 +45,8 @@ struct Constants {
   float params0[4];       // effect radius, unused, final value power, denoise blur beta
   float params1[4];       // depth level offset, the multiplier's exponent, bright start, the background's depth
   int32_t params2[4];     // noise index, the view's width and height (the working size is `viewport`'s), unused
-  float params3[4];       // D188: x 1 when the view's surfaces were copied (CopySurfaces), y 1 for the first copy
+  float params3[4];       // D188: x 1 when the view's surfaces were copied (CopySurfaces), y 1 for the first copy;
+                          // z 1 to leave the pixels whose depth is still applied_depth's (D-next-2)
 };
 
 constexpr const char* kCommon = R"(
@@ -396,6 +397,7 @@ layout(set = 0, binding = 5) uniform sampler2D view_depth;
 layout(set = 0, binding = 6) uniform sampler2D surface_color;  // D188
 layout(set = 0, binding = 7) uniform sampler2D surface_depth;  // D188
 layout(set = 0, binding = 8) uniform sampler2D scene_depth;    // D188: the view's raw depth
+layout(set = 0, binding = 9) uniform sampler2D applied_depth;  // D-next-2: surface_depth when it was applied at the copy
 #endif
 
 vec4 UnpackEdges(float packed_value) {
@@ -427,17 +429,22 @@ void Output(ivec2 pix, float value) {
   vec3 color = texelFetch(scene_color, pix, 0).rgb;
 #endif
   float luminance = dot(color, vec3(0.299, 0.587, 0.114));
+#if HALF_RES
+  float depth_now = texelFetch(scene_depth, min(q, full_size - 1), 0).x +
+                    texelFetch(scene_depth, min(q + ivec2(1, 0), full_size - 1), 0).x +
+                    texelFetch(scene_depth, min(q + ivec2(0, 1), full_size - 1), 0).x +
+                    texelFetch(scene_depth, min(q + ivec2(1, 1), full_size - 1), 0).x;
+#else
+  float depth_now = texelFetch(scene_depth, pix, 0).x;
+#endif
+  // D-next-2: a pixel the occlusion was already applied to at the view's first copy (its depth unchanged since) is left.
+  if (params3.z != 0.0 && abs(depth_now - texelFetch(applied_depth, pix, 0).x) <= 1e-6) {
+    imageStore(out_ao, pix, vec4(1.0, 0.0, 0.0, 1.0));
+    return;
+  }
   // D188: where no solid draw came after the last copy of this surface (the depth is still the copy's), the light the
   // translucent draws added since (light beams, haze) is spared: the occlusion takes only the surface's share.
   if (params3.x != 0.0) {
-#if HALF_RES
-    float depth_now = texelFetch(scene_depth, min(q, full_size - 1), 0).x +
-                      texelFetch(scene_depth, min(q + ivec2(1, 0), full_size - 1), 0).x +
-                      texelFetch(scene_depth, min(q + ivec2(0, 1), full_size - 1), 0).x +
-                      texelFetch(scene_depth, min(q + ivec2(1, 1), full_size - 1), 0).x;
-#else
-    float depth_now = texelFetch(scene_depth, pix, 0).x;
-#endif
     if (abs(depth_now - texelFetch(surface_depth, pix, 0).x) <= 1e-6) {
       float surface = dot(texelFetch(surface_color, pix, 0).rgb, vec3(0.299, 0.587, 0.114));
       float share = luminance > 1.0 / 255.0 ? clamp(surface / luminance, 0.0, 1.0) : 1.0;
@@ -757,7 +764,7 @@ bool AmbientOcclusion::Initialize(IRenderDevice* device, const Settings& setting
             CreateComputePass(denoise_final_, "NativeXRenderer ambient occlusion denoise (last)",
                               common + "#define FINAL_APPLY 1\n" + kDenoise,
                               {"src_edges", "src_ao", "scene_color", "view_depth", "surface_color", "surface_depth",
-                               "scene_depth"},
+                               "scene_depth", "applied_depth"},
                               {"out_ao"}) &&
             CreateComputePass(surfaces_, "NativeXRenderer ambient occlusion surfaces", common + kCopySurfaces,
                               {"scene_color", "scene_depth"}, {"out_color", "out_depth"});
@@ -776,7 +783,15 @@ bool AmbientOcclusion::Initialize(IRenderDevice* device, const Settings& setting
                                                        : std::string("1 pass with a temporal upscaler, 2 without"),
                           settings_.denoise_blur, settings_.noise_moves ? ", the noise changed every frame" : ""),
               settings_.debug ? "; debug: the multiplier in place of the image" : "",
-              settings_.spare_translucent ? "; the light of translucent draws spared (D188)" : "");
+              settings_.spare_translucent
+                  ? std::string(settings_.spare_untested
+                                    ? "; the light of translucent draws spared (D188), those that test no depth too "
+                                      "(D-next)"
+                                    : "; the light of translucent draws spared (D188)") +
+                        (settings_.at_copy ? "; applied at the view's first copy, before its translucent draws "
+                                             "(D-next-2)"
+                                           : "")
+                  : std::string());
   return true;
 }
 
@@ -808,7 +823,9 @@ std::shared_ptr<const AmbientOcclusion::Targets> AmbientOcclusion::TargetsFor(ui
             create(targets->surface_color, "NativeXRenderer ambient occlusion surfaces' color", TEX_FORMAT_RGBA8_UNORM,
                    1) &&
             create(targets->surface_depth, "NativeXRenderer ambient occlusion surfaces' depth", TEX_FORMAT_R32_FLOAT,
-                   1);
+                   1) &&
+            create(targets->applied_depth, "NativeXRenderer ambient occlusion depth when applied at the copy",
+                   TEX_FORMAT_R32_FLOAT, 1);
   if (ok && settings_.denoise_passes > 2) {
     ok = create(targets->blur2, "NativeXRenderer ambient occlusion blur 2", TEX_FORMAT_RGBA8_UNORM, 1);
   }
@@ -895,7 +912,7 @@ void AmbientOcclusion::Dispatch(IDeviceContext* context, Pass& pass, uint32_t gr
 
 void AmbientOcclusion::Apply(IDeviceContext* context, const Targets& targets, ITextureView* color,
                              ITextureView* color_srv, ITextureView* depth, const Camera& camera, float z_min,
-                             float z_max, uint32_t noise_index, bool temporal, bool surfaces) {
+                             float z_max, uint32_t noise_index, bool temporal, bool surfaces, ApplyMode mode) {
   if (!active_ || !color || !color_srv || !depth || !targets.depth) return;
   Pass* composite = CompositePass(color->GetDesc().Format);
   if (!composite) return;
@@ -926,6 +943,7 @@ void AmbientOcclusion::Apply(IDeviceContext* context, const Targets& targets, IT
   constants.params2[1] = int32_t(targets.width);
   constants.params2[2] = int32_t(targets.height);
   constants.params3[0] = surfaces ? 1.0f : 0.0f;
+  constants.params3[2] = mode == ApplyMode::kAfterCopy && targets.applied_depth ? 1.0f : 0.0f;  // D-next-2
   {
     void* data = nullptr;
     context->MapBuffer(constants_, MAP_WRITE, MAP_FLAG_DISCARD, data);
@@ -972,6 +990,8 @@ void AmbientOcclusion::Apply(IDeviceContext* context, const Targets& targets, IT
   SetVariable(denoise_final_.srb, SHADER_TYPE_COMPUTE, "surface_depth",
               targets.surface_depth->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE));
   SetVariable(denoise_final_.srb, SHADER_TYPE_COMPUTE, "scene_depth", depth);
+  SetVariable(denoise_final_.srb, SHADER_TYPE_COMPUTE, "applied_depth",
+              targets.applied_depth->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE));
   SetVariable(denoise_final_.srb, SHADER_TYPE_COMPUTE, "out_ao",
               targets.result->GetDefaultView(TEXTURE_VIEW_UNORDERED_ACCESS));
   Dispatch(context, denoise_final_, (width + 15) / 16, (height + 7) / 8);
@@ -1022,6 +1042,13 @@ void AmbientOcclusion::CopySurfaces(IDeviceContext* context, const Targets& targ
   SetVariable(surfaces_.srb, SHADER_TYPE_COMPUTE, "out_depth",
               targets.surface_depth->GetDefaultView(TEXTURE_VIEW_UNORDERED_ACCESS));
   Dispatch(context, surfaces_, (targets.work_width + 7) / 8, (targets.work_height + 7) / 8);
+}
+
+void AmbientOcclusion::KeepAppliedDepth(IDeviceContext* context, const Targets& targets) {
+  if (!active_ || !targets.surface_depth || !targets.applied_depth) return;
+  CopyTextureAttribs copy(targets.surface_depth, RESOURCE_STATE_TRANSITION_MODE_TRANSITION, targets.applied_depth,
+                          RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+  context->CopyTexture(copy);
 }
 
 }  // namespace native_x_renderer

@@ -6758,3 +6758,31 @@ profile handed its file over at its four byte offsets instead: a game-side worka
 needs 23 bits of magic, plausible sizes and a section inside the buffer; one would only add a candidate no draw uses.
 
 **Revisit if:** a game's archives hold large uncompressed data where a false container shows up in the counts.
+
+## D-next — The ambient occlusion's copies also before blended draws that test no depth (2026-12-02, Gustavo)
+
+**Decision:** `native_x_renderer_ao_spare_untested` (read at startup, false; `AmbientOcclusion::Settings::
+spare_untested`). With D188 on, a blended draw into the view's color that writes no depth and tests none (its test off,
+or always passing, which the SDK's `GetNormalizedDepthControl` takes as off), with the view's depth target or none bound,
+is a run of translucent draws as D188's: the view's surfaces are copied before it when a depth-writing draw came since
+the last copy (`DrawIsTranslucent(regs, true)`). The final pass is D188's. With the setting off such draws are only
+counted: the log's ambient occlusion line says how many copies were taken before one, and how many came after a
+depth-writing draw with no copy before them.
+
+**Why:** Gustavo (2026-12-02), GH Warriors of Rock with GH Van Halen's venues at 3440x1440: the characters' contact
+shadows and creases printed on the stage's coloured light over them (an orange and a yellow wash over the whole screen
+in close-ups), as in GH Van Halen before D188, which the same library fixed there. D188's own limit: "a translucent
+draw that tests no depth is not seen and stays darkened". GH Warriors of Rock draws its light effects after the band
+(the band's frame of its split render, D159), and its session `ghwor_955` took 1.1 copies a view in its songs (97 of
+129 windows exactly one) where the same venues at 1280x720 took 3-10 (`ghwor_943`-`958`): the band's surfaces had no
+copy, so they kept the whole occlusion under the light drawn over them. GH Warriors of Rock's `local_docs/103`.
+
+**Results:** to be measured (GH Warriors of Rock's `local_docs/103`, the test): the copies' count with the setting off
+and on in the same venue, the band under the light in a close-up, the frame time.
+
+**Limits:** D188's. A darkening draw that tests no depth (a fade, a multiply) is copied before and spared nothing (its
+share is 1). A blended draw that tests no depth and is not light (a 2D panel inside the view) is taken as light over the
+surfaces it covers. Each copy breaks the render pass.
+
+**Revisit if:** a game draws opaque-looking passes with blending and no depth test inside its view (they would be
+spared as light), or the copies cost more than measured.

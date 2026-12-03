@@ -75,6 +75,20 @@ class AmbientOcclusion {
     // The light that translucent draws (light beams, haze) added over a surface is not darkened with it (D188): the
     // view's color is copied before each run of them (CopySurfaces), and the occlusion takes only the surface's share.
     bool spare_translucent = true;
+    // With spare_translucent, the view's color also copied before a blended draw that tests no depth (D-next): its
+    // light over the surfaces drawn before it is spared too.
+    bool spare_untested = false;
+    // With spare_translucent, the occlusion applied to the view's color at its first copy, before the translucent
+    // draws, from the depth then (D-next-2): any layer drawn over a surface afterwards (haze, a light volume, a wash,
+    // whatever its blending) covers the occluded surface as in a game with its own occlusion. At the view's end it is
+    // applied again only where the depth changed since (ApplyMode::kAfterCopy), or not at all when nothing solid was
+    // drawn since.
+    bool at_copy = false;
+  };
+  // How Apply's composite treats the view's pixels.
+  enum class ApplyMode : uint8_t {
+    kWhole,      // every pixel (the view's end without D-next-2)
+    kAfterCopy,  // the view's end after an application at the copy: only the pixels whose depth changed since (D-next-2)
   };
   bool Initialize(Diligent::IRenderDevice* device, const Settings& settings);
   bool active() const { return active_; }
@@ -95,6 +109,8 @@ class AmbientOcclusion {
     // depths (its 2x2's) as they were before the first translucent draw over the surface there now.
     Diligent::RefCntAutoPtr<Diligent::ITexture> surface_color;  // RGBA8
     Diligent::RefCntAutoPtr<Diligent::ITexture> surface_depth;  // R32F
+    // D-next-2: surface_depth as it was when the occlusion was applied at the copy (KeepAppliedDepth).
+    Diligent::RefCntAutoPtr<Diligent::ITexture> applied_depth;  // R32F
   };
   std::shared_ptr<const Targets> TargetsFor(uint32_t width, uint32_t height);
 
@@ -103,10 +119,14 @@ class AmbientOcclusion {
   // resource view. `z_min` / `z_max`: the view's viewport depth range. `noise_index`: 0, or the frame's index with a
   // temporal upscaler (its noise then changes every frame and is accumulated away).
   // `surfaces`: CopySurfaces ran in this view: where the depth is still the copy's, the occlusion spares the light the
-  // translucent draws added since (D188).
+  // translucent draws added since (D188). `mode`: kAfterCopy leaves the pixels whose depth is still the one kept by
+  // KeepAppliedDepth (D-next-2).
   void Apply(Diligent::IDeviceContext* context, const Targets& targets, Diligent::ITextureView* color,
              Diligent::ITextureView* color_srv, Diligent::ITextureView* depth, const Camera& camera, float z_min,
-             float z_max, uint32_t noise_index, bool temporal, bool surfaces);
+             float z_max, uint32_t noise_index, bool temporal, bool surfaces, ApplyMode mode = ApplyMode::kWhole);
+  // D-next-2, inside an operation of the record queue, right after CopySurfaces and Apply at the view's first copy:
+  // surface_depth kept as applied_depth.
+  void KeepAppliedDepth(Diligent::IDeviceContext* context, const Targets& targets);
   // D188, inside an operation of the record queue, at a translucent draw after solid ones (the view's first too): the
   // view's color and depth copied into the targets' surface_* where the depth changed since the last copy (`first`:
   // everywhere). Each working pixel keeps its surface's color from before any translucent draw over it.

@@ -180,6 +180,17 @@ REXCVAR_DEFINE_BOOL(native_x_renderer_ao_spare_translucent, true, "NativeXRender
                     "The ambient occlusion spares the light that translucent draws (light beams, haze) added over a "
                     "surface: the view's color copied before each run of them (read at startup, D188). False: the "
                     "whole pixel darkened, as before");
+REXCVAR_DEFINE_BOOL(native_x_renderer_ao_spare_untested, false, "NativeXRenderer",
+                    "With native_x_renderer_ao_spare_translucent: the view's color also copied before a blended draw "
+                    "that tests no depth (its depth test off or always, none written: light volumes, flares, a "
+                    "full-screen haze), so that the light it adds over the surfaces drawn before it is spared too "
+                    "(read at startup, D-next). False: such draws not seen, as in D188");
+REXCVAR_DEFINE_BOOL(native_x_renderer_ao_at_copy, false, "NativeXRenderer",
+                    "With native_x_renderer_ao_spare_translucent: the ambient occlusion applied to the view's color at "
+                    "its first copy, before its translucent draws, so that haze, light volumes and washes drawn over a "
+                    "surface (whatever their blending) cover the occluded surface; at the view's end only where the "
+                    "depth changed since (read at startup, D-next-2). False: applied at the view's end with D188's "
+                    "share");
 REXCVAR_DEFINE_BOOL(native_x_renderer_ao_debug, false, "NativeXRenderer",
                     "The ambient occlusion's multiplier drawn in place of the 3D view, to tune its radius (read at "
                     "startup, D178)");
@@ -307,6 +318,14 @@ uint32_t g_ao_applied = 0, g_ao_no_camera = 0;  // since the last stats line
 // the stats line, the copies.
 bool g_ao_surfaces_copied = false, g_ao_solid_since_copy = false;
 uint32_t g_ao_copies_in_view = 0, g_ao_copies = 0;
+// D-next: since the stats line, the copies taken before a blended draw that tests no depth, and such draws that came
+// after a depth-writing one with no copy before them (native_x_renderer_ao_spare_untested off).
+uint32_t g_ao_untested_copies = 0, g_ao_untested_left = 0;
+// D-next-2: the occlusion applied at this view's first copy, a depth-writing draw into the view since; since the stats
+// line, the views applied at their copy, and of those the ones whose end applied nothing (nothing solid since) and the
+// ones whose end applied it where the depth changed.
+bool g_ao_at_copy = false, g_ao_solid_since_at_copy = false;
+uint32_t g_ao_applied_at_copy = 0, g_ao_end_skipped = 0, g_ao_end_after_copy = 0;
 constexpr uint32_t kMaxAoCopiesInView = 32;
 uint32_t g_ao_last_camera_used = 0;              // views with the last view's camera, since the stats line
 bool g_ao_last_camera_valid = false;             // the last camera a view's draws gave, for a view without one
@@ -373,6 +392,10 @@ bool g_pair_continues = false;
 // without the band): its upscale point takes the view up there, its targets holding the restored scene.
 bool g_paused_view = false;
 GuestSurface g_paused_depth;
+// D-next-2: frames since one paused its view; the ambient occlusion is not applied at a copy while views come in
+// pairs (the second frame restores the first's scene, already occluded there, and would occlude it again).
+uint32_t g_frames_since_pause = 1000;
+constexpr uint32_t kAoAtCopyAfterPairs = 8;
 // Frames in a row that paused their view, up to the last Present: at most two (GH Warriors of Rock's frame counter, set
 // back, gives two first frames in a row), and a third ends the pair, so that D48's frame and the vote, which grow until
 // the application, stay bounded while a game keeps pausing.
@@ -1136,6 +1159,8 @@ void ResetFrameView() {
     g_auto_view_done = false;
   }
   if (!paused) g_paused_frames = 0;
+  // D-next-2: frames since the last that paused its view (a pair's first), saturated.
+  g_frames_since_pause = paused ? 0 : std::min<uint32_t>(g_frames_since_pause + 1, 1000);
   g_pair_continues = paused;
   if (!paused) g_auto_upscaled_last_frame = g_auto_view_done;
   g_auto_reduced = g_reduced && (paused ? g_paused_reduced : g_auto_view_done);
@@ -1238,6 +1263,37 @@ void CarryColorIntoDepth(const GuestSurface& surface, HostTarget* depth) {
   }
 }
 
+// D178: the main 3D view's camera for the ambient occlusion: from the first of the view's draws with a camera
+// (DrawPath::view_camera; a view without one, a backdrop and quads only or a camera the checks reject, takes the last
+// view's, whose planes and field of view a shot rarely changes), or the game's view hook's matrix. False: none.
+bool AmbientOcclusionCamera(AmbientOcclusion::Camera& camera, float& z_min, float& z_max) {
+  z_min = 0.0f;
+  z_max = 1.0f;
+  if (g_auto_views) {
+    if (g_draw && g_draw->view_camera(camera, z_min, z_max)) {
+      g_ao_last_camera = camera;
+      g_ao_last_z[0] = z_min;
+      g_ao_last_z[1] = z_max;
+      g_ao_last_camera_valid = true;
+      return true;
+    }
+    if (g_ao_last_camera_valid) {
+      camera = g_ao_last_camera;
+      z_min = g_ao_last_z[0];
+      z_max = g_ao_last_z[1];
+      ++g_ao_last_camera_used;
+      return true;
+    }
+    return false;
+  }
+  // The hook's matrix is in rows (a row vector times it): its transpose is the column form.
+  Mat4d m;
+  for (int r = 0; r < 4; ++r) {
+    for (int c = 0; c < 4; ++c) m[c * 4 + r] = double(g_scene_view_projection[r * 4 + c]);
+  }
+  return AmbientOcclusion::CameraFromMatrix(m, camera);
+}
+
 void ExecuteDraw(const Command& c) {
   RendererTime time;
   if (!g_draw) {
@@ -1318,23 +1374,53 @@ void ExecuteDraw(const Command& c) {
   }
   g_draw->TakePackedRead();
   // D188: before the view's first translucent draw into it, and the first after solid ones, its surfaces copied for the
-  // ambient occlusion (each keeps its color from before any translucent draw over it).
+  // ambient occlusion (each keeps its color from before any translucent draw over it). D-next: with
+  // native_x_renderer_ao_spare_untested also before a blended draw that tests no depth (its depth target the view's, or
+  // none bound); with it off, such a draw after a solid one is only counted for the log.
   if (g_ao && g_scene_view && (!g_ao_surfaces_copied || g_ao_solid_since_copy) &&
       g_ao_copies_in_view < kMaxAoCopiesInView && g_ambient_occlusion.settings().spare_translucent && g_scene_color &&
-      g_scene_depth && targets[0] == g_scene_color && targets[4] == g_scene_depth && g_scene_color->srv &&
-      g_scene_depth->srv && g_scene_color->samples == 1 && g_scene_depth->samples == 1 &&
-      g_scene_color->width == g_scene_depth->width && g_scene_color->height == g_scene_depth->height &&
-      DrawIsTranslucent(*g_registers)) {
-    if (auto ao_targets = g_ambient_occlusion.TargetsFor(g_scene_color->width, g_scene_color->height)) {
-      Record([ao_targets, srv = g_scene_color->srv, depth_srv = g_scene_depth->srv,
-              first = !g_ao_surfaces_copied](IDeviceContext* context) {
-        g_ambient_occlusion.CopySurfaces(context, *ao_targets, srv, depth_srv, first);
-      });
-      g_draw->TargetsChanged();
-      g_ao_surfaces_copied = true;
-      g_ao_solid_since_copy = false;
-      ++g_ao_copies_in_view;
-      ++g_ao_copies;
+      g_scene_depth && targets[0] == g_scene_color && (targets[4] == g_scene_depth || !targets[4]) &&
+      g_scene_color->srv && g_scene_depth->srv && g_scene_color->samples == 1 && g_scene_depth->samples == 1 &&
+      g_scene_color->width == g_scene_depth->width && g_scene_color->height == g_scene_depth->height) {
+    const bool tested = targets[4] == g_scene_depth && DrawIsTranslucent(*g_registers);
+    const bool untested = !tested && DrawIsTranslucent(*g_registers, true);
+    if (untested && !g_ambient_occlusion.settings().spare_untested) {
+      ++g_ao_untested_left;
+    } else if (tested || untested) {
+      if (auto ao_targets = g_ambient_occlusion.TargetsFor(g_scene_color->width, g_scene_color->height)) {
+        // D-next-2: at the view's first copy the occlusion applied to its color there, from the depth then, before the
+        // translucent draws; not while an occlusion query is open (its full-screen composite would be counted).
+        AmbientOcclusion::Camera camera;
+        float z_min = 0.0f, z_max = 1.0f;
+        const bool at_copy = !g_ao_surfaces_copied && g_ambient_occlusion.settings().at_copy && g_scene_color->view &&
+                             !(g_queries_on && g_queries.open()) &&
+                             (!g_pair_views || (!g_pair_continues && g_frames_since_pause >= kAoAtCopyAfterPairs)) &&
+                             AmbientOcclusionCamera(camera, z_min, z_max);
+        if (at_copy) {
+          PassScope pass(PassTimer::kAmbientOcclusion);
+          Record([ao_targets, view = g_scene_color->view, srv = g_scene_color->srv, depth_srv = g_scene_depth->srv,
+                  camera, z_min, z_max, frame = g_ao_frame++, temporal = g_temporal](IDeviceContext* context) {
+            g_ambient_occlusion.CopySurfaces(context, *ao_targets, srv, depth_srv, true);
+            g_ambient_occlusion.Apply(context, *ao_targets, view, srv, depth_srv, camera, z_min, z_max, frame,
+                                      temporal, true);
+            g_ambient_occlusion.KeepAppliedDepth(context, *ao_targets);
+          });
+          g_ao_at_copy = true;
+          g_ao_solid_since_at_copy = false;
+          ++g_ao_applied_at_copy;
+        } else {
+          Record([ao_targets, srv = g_scene_color->srv, depth_srv = g_scene_depth->srv,
+                  first = !g_ao_surfaces_copied](IDeviceContext* context) {
+            g_ambient_occlusion.CopySurfaces(context, *ao_targets, srv, depth_srv, first);
+          });
+        }
+        g_draw->TargetsChanged();
+        g_ao_surfaces_copied = true;
+        g_ao_solid_since_copy = false;
+        ++g_ao_copies_in_view;
+        ++g_ao_copies;
+        if (untested) ++g_ao_untested_copies;
+      }
     }
   }
   {
@@ -1349,6 +1435,7 @@ void ExecuteDraw(const Command& c) {
                targets, g_tiling);
   if (g_ao_surfaces_copied && g_scene_view && targets[0] == g_scene_color && g_draw->last_depth_write()) {
     g_ao_solid_since_copy = true;  // D188: the next translucent draw copies again
+    if (g_ao_at_copy) g_ao_solid_since_at_copy = true;  // D-next-2: the view's end applies it where the depth changed
   }
   // D161: the draws given the view's jitter after the upscale point, and the first of each primitive type in the log,
   // to see which kinds of draw it takes (a 2D pass, a rectangle list, should never be among them).
@@ -1400,6 +1487,7 @@ void ExecuteDraw(const Command& c) {
   if (g_auto_views && g_draw->TakeSceneStarted()) {  // D119: this draw started the main 3D view
     g_scene_view = scene = true;
     g_ao_surfaces_copied = g_ao_solid_since_copy = false;  // D188
+    g_ao_at_copy = g_ao_solid_since_at_copy = false;       // D-next-2
     g_ao_copies_in_view = 0;
     g_scene_color = g_scene_depth = nullptr;
     if (awaiting_pair_view) {
@@ -2068,34 +2156,16 @@ void ApplyAmbientOcclusion() {
       color->width != depth->width || color->height != depth->height) {
     return;
   }
+  // D-next-2: applied at the view's first copy and nothing solid drawn since: done.
+  if (g_ao_at_copy && !g_ao_solid_since_at_copy) {
+    ++g_ao_end_skipped;
+    // D159's log, as below.
+    if (g_pair_views && !g_temporal && !g_spatial) ++(g_pair_continues ? g_pair_stats.resumed : g_pair_stats.single);
+    return;
+  }
   AmbientOcclusion::Camera camera;
   float z_min = 0.0f, z_max = 1.0f;
-  bool found = false;
-  if (g_auto_views) {
-    // The first of the view's draws with a camera (DrawPath::view_camera); a view without one (a backdrop and quads
-    // only, or a camera the checks reject) takes the last view's, whose planes and field of view a shot rarely changes.
-    if (g_draw && g_draw->view_camera(camera, z_min, z_max)) {
-      found = true;
-      g_ao_last_camera = camera;
-      g_ao_last_z[0] = z_min;
-      g_ao_last_z[1] = z_max;
-      g_ao_last_camera_valid = true;
-    } else if (g_ao_last_camera_valid) {
-      found = true;
-      camera = g_ao_last_camera;
-      z_min = g_ao_last_z[0];
-      z_max = g_ao_last_z[1];
-      ++g_ao_last_camera_used;
-    }
-  } else {
-    // The hook's matrix is in rows (a row vector times it): its transpose is the column form.
-    Mat4d m;
-    for (int r = 0; r < 4; ++r) {
-      for (int c = 0; c < 4; ++c) m[c * 4 + r] = double(g_scene_view_projection[r * 4 + c]);
-    }
-    found = AmbientOcclusion::CameraFromMatrix(m, camera);
-  }
-  if (!found) {
+  if (!AmbientOcclusionCamera(camera, z_min, z_max)) {
     ++g_ao_no_camera;
     return;
   }
@@ -2111,10 +2181,13 @@ void ApplyAmbientOcclusion() {
   std::shared_ptr<const AmbientOcclusion::Targets> targets = g_ambient_occlusion.TargetsFor(color->width, color->height);
   if (!targets) return;
   PassScope pass(PassTimer::kAmbientOcclusion);
+  // D-next-2: after an application at the copy, only where the depth changed since.
+  const auto mode = g_ao_at_copy ? AmbientOcclusion::ApplyMode::kAfterCopy : AmbientOcclusion::ApplyMode::kWhole;
+  if (g_ao_at_copy) ++g_ao_end_after_copy;
   Record([targets, view = color->view, srv = color->srv, depth_srv = depth->srv, camera, z_min, z_max,
-          frame = g_ao_frame++, temporal = g_temporal, surfaces = g_ao_surfaces_copied](IDeviceContext* context) {
+          frame = g_ao_frame++, temporal = g_temporal, surfaces = g_ao_surfaces_copied, mode](IDeviceContext* context) {
     g_ambient_occlusion.Apply(context, *targets, view, srv, depth_srv, camera, z_min, z_max, frame, temporal,
-                              surfaces);
+                              surfaces, mode);
   });
   ++g_ao_applied;
   // D159's log, when nothing else at the view's end counts it.
@@ -2142,6 +2215,7 @@ void UpscaleScene() {
   // D178: the ambient occlusion first, so that the upscaler and the game's post-processing take the occluded view.
   if (g_ao) ApplyAmbientOcclusion();
   g_ao_surfaces_copied = g_ao_solid_since_copy = false;  // D188
+  g_ao_at_copy = g_ao_solid_since_at_copy = false;       // D-next-2
   g_ao_copies_in_view = 0;
   if (g_temporal && sized && g_scene_color && g_scene_depth && g_scene_depth->srv &&
       !(g_queries_on && g_queries.open())) {
@@ -3212,6 +3286,8 @@ bool Initialize(const Profile& profile, rex::system::IGraphicsSystem* graphics, 
       ao.bright = float(REXCVAR_GET(native_x_renderer_ao_bright));
       ao.debug = REXCVAR_GET(native_x_renderer_ao_debug);
       ao.spare_translucent = REXCVAR_GET(native_x_renderer_ao_spare_translucent);
+      ao.spare_untested = REXCVAR_GET(native_x_renderer_ao_spare_untested);
+      ao.at_copy = REXCVAR_GET(native_x_renderer_ao_at_copy);
       ao.denoise_passes = std::clamp(REXCVAR_GET(native_x_renderer_ao_denoise), 0, 4);
       ao.denoise_blur = float(std::clamp(REXCVAR_GET(native_x_renderer_ao_denoise_blur), 0.05, 10.0));
       ao.noise_moves = REXCVAR_GET(native_x_renderer_ao_noise_moves);
@@ -3757,9 +3833,14 @@ void ExecuteFrameEnd(const Command& c) {
     if (g_ao) {
       REXLOG_INFO("[native_x_renderer] renderer: frame {}: ambient occlusion (D178) applied {} times in {} frames "
                   "({} with the last view's camera, {} views without one); its surfaces copied before translucent "
-                  "draws {} times (D188)",
+                  "draws {} times (D188), {} of them before a draw that tests no depth; {} draws that test no depth "
+                  "after a depth-writing one left without a copy (D-next); applied at a view's first copy {} times, "
+                  "of those {} views' ends applying nothing and {} where the depth changed since (D-next-2)",
                   frame, std::exchange(g_ao_applied, 0u), g_uploads.frames, std::exchange(g_ao_last_camera_used, 0u),
-                  std::exchange(g_ao_no_camera, 0u), std::exchange(g_ao_copies, 0u));
+                  std::exchange(g_ao_no_camera, 0u), std::exchange(g_ao_copies, 0u),
+                  std::exchange(g_ao_untested_copies, 0u), std::exchange(g_ao_untested_left, 0u),
+                  std::exchange(g_ao_applied_at_copy, 0u), std::exchange(g_ao_end_skipped, 0u),
+                  std::exchange(g_ao_end_after_copy, 0u));
     }
     if (g_spatial) {
       REXLOG_INFO("[native_x_renderer] renderer: frame {}: the 3D view scaled up on its own (D174) {} times in {} "
