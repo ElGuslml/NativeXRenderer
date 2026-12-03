@@ -1645,12 +1645,14 @@ void ExecuteClear(const Command& c) {
 // laid out as its fetch constant says (dword 0 the pitch and tiling, dword 5 the packed mips). Resolves write
 // level 0 only (below).
 uint32_t ResolveGuestBytes(uint32_t fetch0, uint32_t fetch5, uint32_t format, uint32_t width, uint32_t height,
-                           uint32_t slices, bool cube) {
+                           uint32_t slices, bool cube, bool volume = false) {
   namespace rg = rex::graphics;
   rg::texture_util::TextureGuestLayout layout = rg::texture_util::GetGuestTextureLayout(
-      cube ? rg::xenos::DataDimension::kCube : rg::xenos::DataDimension::k2DOrStacked, (fetch0 >> 22) & 0x1FF, width,
-      height, cube ? 6 : slices, (fetch0 >> 31) != 0, rg::xenos::TextureFormat(format), ((fetch5 >> 11) & 1) != 0,
-      true, 0);
+      cube     ? rg::xenos::DataDimension::kCube
+      : volume ? rg::xenos::DataDimension::k3D
+               : rg::xenos::DataDimension::k2DOrStacked,
+      (fetch0 >> 22) & 0x1FF, width, height, cube ? 6 : slices, (fetch0 >> 31) != 0, rg::xenos::TextureFormat(format),
+      ((fetch5 >> 11) & 1) != 0, true, 0);
   return layout.base.level_data_extent_bytes;
 }
 
@@ -1781,9 +1783,12 @@ void ExecuteResolve(const Command& c) {
   // A cube's faces are the slices of a host cube texture, `slice` the face (D51); its size is encoded as a
   // 2D texture's, with a stack depth of 6.
   bool cube = dimension == uint32_t(rex::graphics::xenos::DataDimension::kCube);
-  if (dimension != uint32_t(rex::graphics::xenos::DataDimension::k2DOrStacked) && !cube) {
-    // 1D and 3D destinations: not yet (a 3D texture's size is encoded differently, and it would need a host
-    // texture of its dimension).
+  // D-next-3: a 3D texture, `slice` the depth slice written (GH Warriors of Rock's light volume, 32x32x16: the engine's
+  // LightVolume stage draws each slice and resolves it there; its smoke cones read the volume, and without it they
+  // drew nothing).
+  bool volume = dimension == uint32_t(rex::graphics::xenos::DataDimension::k3D);
+  if (dimension != uint32_t(rex::graphics::xenos::DataDimension::k2DOrStacked) && !cube && !volume) {
+    // 1D destinations: not yet.
     static bool logged = false;
     if (!logged) {
       logged = true;
@@ -1794,6 +1799,18 @@ void ExecuteResolve(const Command& c) {
   }
   uint32_t address = GpuAddress(fetch1 & 0xFFFFF000u), format = fetch1 & 0x3F;
   uint32_t width = (fetch2 & 0x1FFF) + 1, height = ((fetch2 >> 13) & 0x1FFF) + 1, slices = (fetch2 >> 26) + 1;
+  if (volume) {
+    // A 3D texture's size: 11 bits of width, 11 of height, 10 of depth.
+    width = (fetch2 & 0x7FF) + 1;
+    height = ((fetch2 >> 11) & 0x7FF) + 1;
+    slices = (fetch2 >> 22) + 1;
+    static bool logged_volume = false;
+    if (!logged_volume) {
+      logged_volume = true;
+      REXLOG_INFO("[native_x_renderer] resolves into a {}x{}x{} 3D texture, a depth slice each, at scale 1 (D-next-3)",
+                  width, height, slices);
+    }
+  }
   // From a shadow map, into a texture at its scale (D92); through a native reduced copy of the screen, into one at
   // scale 1 (D127), whatever target the copy then reads (a larger one, through an aliased MSAA surface: D95).
   // D159: for a view over two frames, from a reduced target of the output size into a texture of that size, into the
@@ -1803,8 +1820,9 @@ void ExecuteResolve(const Command& c) {
   // scale's copies (the upscaled scene, the composite), a texture of their own; fetches take the newest.
   const bool reduced_variant = g_pair_views && source->reduced && width == g_profile->output_width &&
                                height == g_profile->output_height;
+  // A volume at scale 1 (a light volume's few texels, sampled by position, not by the screen's pixels).
   ResolvedTexture* target = g_resolved.GetOrCreate(address, format, width, height, slices, cube, source->shadow,
-                                                   source->native, reduced_variant);
+                                                   source->native || volume, reduced_variant && !volume, volume);
   ITextureView* target_view = target ? target->SliceView(slice) : nullptr;
   if (!target_view) {
     ++g_stats.skipped_resolves;
@@ -1975,7 +1993,7 @@ void ExecuteResolve(const Command& c) {
     }
   }
   if (g_draw) g_draw->TargetsChanged();
-  g_resolved.Touch(target, ResolveGuestBytes(c.fetch[0], c.fetch[5], format, width, height, slices, cube));
+  g_resolved.Touch(target, ResolveGuestBytes(c.fetch[0], c.fetch[5], format, width, height, slices, cube, volume));
   ++g_stats.resolves;
 }
 

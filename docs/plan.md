@@ -805,6 +805,10 @@ Work left for after the planned phases.
 - [x] The pipeline list's shader scan at every byte (D189, 2026-11-28): Harmonix's packed `./xbox_shaders` put a third
       of The Beatles: Rock Band's containers (and some of Rock Band 2's) off a dword; the scan found 2,374 of its 4,358
       programs, now all (Rock Band 2: 1,290 -> 1,458).
+- [x] Resolves into 3D textures (D-next-3, 2026-12-03): GH Warriors of Rock's light volume (32x32x16, a depth slice
+      a resolve), which its smoke cones multiply by: the beams of its light housings with smoke were missing (its own
+      venues and GH Metallica's imported ones). DiligentCore patch 0015: a render target view of a 3D texture's depth
+      slice. Left: Test-Games of the other games.
 - [ ] The ambient occlusion's copies also before blended draws that test no depth (D-next, 2026-12-02;
       `native_x_renderer_ao_spare_untested`, off): GH Warriors of Rock's light effects over the band. Left: the
       measurement, then the other games with D188 (GH Van Halen, GH Metallica, Smash Hits).

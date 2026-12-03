@@ -266,16 +266,23 @@ ITextureView* ResolvedTexture::SliceView(uint32_t slice) {
   if (!view) {
     TextureViewDesc desc;
     desc.ViewType = TEXTURE_VIEW_RENDER_TARGET;
-    desc.TextureDim = RESOURCE_DIM_TEX_2D_ARRAY;
-    desc.FirstArraySlice = slice;
-    desc.NumArraySlices = 1;
+    if (volume) {
+      // One depth slice of a 3D texture (D-next-3).
+      desc.TextureDim = RESOURCE_DIM_TEX_3D;
+      desc.FirstDepthSlice = slice;
+      desc.NumDepthSlices = 1;
+    } else {
+      desc.TextureDim = RESOURCE_DIM_TEX_2D_ARRAY;
+      desc.FirstArraySlice = slice;
+      desc.NumArraySlices = 1;
+    }
     texture->CreateView(desc, &view);
   }
   return view;
 }
 
 ITextureView* ResolvedTexture::PackedSliceView(IRenderDevice* device, uint32_t slice) {
-  if (!texture || cube || slice >= slices) return nullptr;
+  if (!texture || cube || volume || slice >= slices) return nullptr;
   if (!packed_) {
     TextureDesc desc;
     std::string name = std::string("NativeXRenderer resolve packed ") + std::to_string(guest_width) + "x" +
@@ -447,10 +454,10 @@ bool ResolvableFormat(uint32_t texture_format) {
 
 ResolvedTexture* ResolvedTextures::GetOrCreate(uint32_t address, uint32_t guest_format, uint32_t width,
                                                uint32_t height, uint32_t slices, bool cube, bool shadow, bool native,
-                                               bool reduced) {
+                                               bool reduced, bool volume) {
   ApplyInvalidations();
   if (cube) slices = 6;
-  Key key{address, guest_format, width, height, slices, cube, shadow, native, reduced};
+  Key key{address, guest_format, width, height, slices, cube, shadow, native, reduced, volume};
   auto it = textures_.find(key);
   if (it != textures_.end()) return it->second.texture ? &it->second : nullptr;
   ResolvedTexture& texture = textures_[key];
@@ -462,23 +469,30 @@ ResolvedTexture* ResolvedTextures::GetOrCreate(uint32_t address, uint32_t guest_
     return nullptr;
   }
   TextureDesc desc;
-  std::string name = std::string(cube ? "NativeXRenderer resolve cube " : "NativeXRenderer resolve ") +
+  std::string name = std::string(cube     ? "NativeXRenderer resolve cube "
+                                 : volume ? "NativeXRenderer resolve 3D "
+                                          : "NativeXRenderer resolve ") +
                      std::to_string(width) + "x" + std::to_string(height) + "x" + std::to_string(slices) + " at " +
                      std::to_string(address) + (shadow ? " shadow" : native ? " native" : reduced ? " reduced" : "");
   static const RenderScale kNativeScale;
   const RenderScale& scale = shadow ? shadow_scale_ : native ? kNativeScale : reduced ? reduced_scale_ : scale_;
   desc.Name = name.c_str();
-  // A cube is a 2D array of six faces that can also be viewed as a cube (its default view).
-  desc.Type = cube ? RESOURCE_DIM_TEX_CUBE : RESOURCE_DIM_TEX_2D_ARRAY;
+  // A cube is a 2D array of six faces that can also be viewed as a cube (its default view); a volume a 3D texture,
+  // each resolve one depth slice (D-next-3).
+  desc.Type = cube ? RESOURCE_DIM_TEX_CUBE : volume ? RESOURCE_DIM_TEX_3D : RESOURCE_DIM_TEX_2D_ARRAY;
   desc.Width = scale.HostWidth(width);
   desc.Height = scale.HostHeight(height);
-  desc.ArraySize = slices;
+  if (volume) {
+    desc.Depth = slices;
+  } else {
+    desc.ArraySize = slices;
+  }
   desc.Format = format;
   desc.BindFlags = BIND_SHADER_RESOURCE | BIND_RENDER_TARGET;
   device_->CreateTexture(desc, nullptr, &texture.texture);
   if (!texture.texture) return nullptr;
   texture.array_view_ = texture.texture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
-  if (!cube) {
+  if (!cube && !volume) {
     TextureViewDesc slice_0;
     slice_0.ViewType = TEXTURE_VIEW_SHADER_RESOURCE;
     slice_0.TextureDim = RESOURCE_DIM_TEX_2D;
@@ -495,13 +509,14 @@ ResolvedTexture* ResolvedTextures::GetOrCreate(uint32_t address, uint32_t guest_
   texture.guest_format = guest_format;
   texture.format = format;
   texture.cube = cube;
+  texture.volume = volume;
   texture.address = address;
   texture.scale = scale;
   texture.shadow = shadow;
   texture.native = native;
   texture.reduced = reduced;
   REXLOG_INFO("[native_x_renderer] new resolve target: {:#x} {}x{}x{}{}{} guest format {} ({}x{} on the host)",
-              address, width, height, slices, cube ? " cube" : "",
+              address, width, height, slices, cube ? " cube" : volume ? " 3D (D-next-3)" : "",
               shadow    ? " (shadow map)"
               : native  ? " (native: a reduced copy of the screen, D127)"
               : reduced ? " (reduced: from the reduced targets of a view over two frames, D159)"
@@ -511,17 +526,18 @@ ResolvedTexture* ResolvedTextures::GetOrCreate(uint32_t address, uint32_t guest_
 }
 
 ResolvedTexture* ResolvedTextures::Find(uint32_t address, uint32_t guest_format, uint32_t width, uint32_t height,
-                                        uint32_t slices, bool cube, bool shadow, bool native, bool reduced) {
+                                        uint32_t slices, bool cube, bool shadow, bool native, bool reduced,
+                                        bool volume) {
   ApplyInvalidations();
-  auto it =
-      textures_.find(Key{address, guest_format, width, height, cube ? 6 : slices, cube, shadow, native, reduced});
+  auto it = textures_.find(
+      Key{address, guest_format, width, height, cube ? 6 : slices, cube, shadow, native, reduced, volume});
   return it != textures_.end() && it->second.texture ? &it->second : nullptr;
 }
 
 ResolvedTexture* ResolvedTextures::FindNewest(uint32_t address) {
   ApplyInvalidations();
   ResolvedTexture* newest = nullptr;
-  for (auto it = textures_.lower_bound(Key{address, 0, 0, 0, 0, false, false, false, false});
+  for (auto it = textures_.lower_bound(Key{address, 0, 0, 0, 0, false, false, false, false, false});
        it != textures_.end() && std::get<0>(it->first) == address; ++it) {
     if (it->second.texture && (!newest || it->second.last_resolve > newest->last_resolve)) newest = &it->second;
   }
@@ -531,10 +547,22 @@ ResolvedTexture* ResolvedTextures::FindNewest(uint32_t address) {
 ResolvedTexture* ResolvedTextures::FindNewest(uint32_t address, bool cube) {
   ApplyInvalidations();
   ResolvedTexture* newest = nullptr;
-  for (auto it = textures_.lower_bound(Key{address, 0, 0, 0, 0, false, false, false, false});
+  for (auto it = textures_.lower_bound(Key{address, 0, 0, 0, 0, false, false, false, false, false});
        it != textures_.end() && std::get<0>(it->first) == address; ++it) {
-    if (it->second.texture && it->second.cube == cube &&
+    if (it->second.texture && it->second.cube == cube && !it->second.volume &&
         (!newest || it->second.last_resolve > newest->last_resolve)) {
+      newest = &it->second;
+    }
+  }
+  return newest && !newest->invalidated ? newest : nullptr;
+}
+
+ResolvedTexture* ResolvedTextures::FindNewestVolume(uint32_t address) {
+  ApplyInvalidations();
+  ResolvedTexture* newest = nullptr;
+  for (auto it = textures_.lower_bound(Key{address, 0, 0, 0, 0, false, false, false, false, false});
+       it != textures_.end() && std::get<0>(it->first) == address; ++it) {
+    if (it->second.texture && it->second.volume && (!newest || it->second.last_resolve > newest->last_resolve)) {
       newest = &it->second;
     }
   }

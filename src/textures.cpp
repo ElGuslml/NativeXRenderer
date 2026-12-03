@@ -177,6 +177,17 @@ ITextureView* Textures::FindView(const xenos::xe_gpu_texture_fetch_t& fetch, uin
       guest_read = true;
     }
   }
+  // D-next-3: a 3D texture a resolve wrote (GH Warriors of Rock's light volume), as a 3D texture.
+  if (dimension == xenos::FetchOpDimension::k3DOrStacked && fetch.dimension == xenos::DataDimension::k3D &&
+      MayReadResolve(fetch)) {
+    if (ResolvedTexture* texture = resolved_->FindNewestVolume(fetch.base_address << 12)) {
+      if (ITextureView* view = texture->VolumeView()) {
+        resolved_->MarkUsed(texture);
+        kind = 0;
+        return view;
+      }
+    }
+  }
   bool other_dimension;
   if (ITextureView* view = guest_->GetView(fetch_constant, dimension, is_signed, other_dimension)) {
     kind = 1;
@@ -225,10 +236,13 @@ void Textures::FindSwizzle(uint32_t fetch_constant, const xenos::xe_gpu_texture_
                            uint8_t& signs) const {
   bool flat = fetch.dimension == xenos::DataDimension::k1D || fetch.dimension == xenos::DataDimension::k2DOrStacked;
   bool cube = fetch.dimension == xenos::DataDimension::kCube;
-  if ((flat || cube) && MayReadResolve(fetch)) {
-    if (ResolvedTexture* texture = resolved_->FindNewest(fetch.base_address << 12, cube)) {
-      bool packed = ReadsPackedWords(*texture, fetch, cube);
-      if (packed || (cube ? texture->CubeView() : texture->ArrayView())) {
+  bool volume = fetch.dimension == xenos::DataDimension::k3D;  // D-next-3
+  if ((flat || cube || volume) && MayReadResolve(fetch)) {
+    ResolvedTexture* texture = volume ? resolved_->FindNewestVolume(fetch.base_address << 12)
+                                      : resolved_->FindNewest(fetch.base_address << 12, cube);
+    if (texture) {
+      bool packed = !volume && ReadsPackedWords(*texture, fetch, cube);
+      if (packed || (volume ? texture->VolumeView() : cube ? texture->CubeView() : texture->ArrayView())) {
         uint32_t host_format_swizzle;
         switch (packed ? TEX_FORMAT_RGBA8_UNORM : texture->format) {
           case TEX_FORMAT_R8_UNORM:

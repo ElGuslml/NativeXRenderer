@@ -173,7 +173,8 @@ class RenderTargets {
 };
 
 // A host texture holding what resolves wrote to a guest texture: a 2D array, one slice per slice of a
-// stacked guest texture, or a cube, one slice per face (resolves write one slice or face each, D51).
+// stacked guest texture, or a cube, one slice per face (resolves write one slice or face each, D51), or a 3D texture,
+// one depth slice per resolve (D-next-3: GH Warriors of Rock's light volume, the smoke cones' 32x32x16).
 struct ResolvedTexture {
   Diligent::RefCntAutoPtr<Diligent::ITexture> texture;
   Diligent::ITextureView* srv = nullptr;  // slice 0 as a 2D texture (presenting); none for a cube
@@ -189,6 +190,7 @@ struct ResolvedTexture {
   bool reduced = false;  // resolved from the reduced targets of a view over two frames, at the reduced scale (D159)
   Diligent::TEXTURE_FORMAT format = Diligent::TEX_FORMAT_UNKNOWN;
   bool cube = false;
+  bool volume = false;  // a 3D texture, `slices` its depth (D-next-3)
   uint32_t address = 0;       // the guest texture's GPU address
   uint32_t guest_bytes = 0;   // what it covers in guest memory from there, as of its last resolve
   // The guest memory it covers was allocated again or written by the CPU since its last resolve (D70).
@@ -202,10 +204,12 @@ struct ResolvedTexture {
   // The guest's data in the memory it covers, as of the resolve that started watching it (D74).
   uint64_t guest_hash = 0;
 
-  // Every slice as a 2D array, as the translated shaders sample 2D and stacked textures (not a cube).
-  Diligent::ITextureView* ArrayView() const { return cube ? nullptr : array_view_; }
+  // Every slice as a 2D array, as the translated shaders sample 2D and stacked textures (not a cube or a 3D texture).
+  Diligent::ITextureView* ArrayView() const { return cube || volume ? nullptr : array_view_; }
   // The six faces as a cube, for a cube texture.
   Diligent::ITextureView* CubeView() const { return cube ? array_view_ : nullptr; }
+  // The 3D texture, for a volume (D-next-3).
+  Diligent::ITextureView* VolumeView() const { return volume ? array_view_ : nullptr; }
   // A render target view of one slice. Created on first use.
   Diligent::ITextureView* SliceView(uint32_t slice);
 
@@ -250,17 +254,20 @@ class ResolvedTextures {
   // scale (resolved from shadow maps, D92), with `native` at scale 1 (resolved through a reduced copy of the screen,
   // D127), with `reduced` at the reduced scale (resolved from a reduced target of a view over two frames, D159);
   // nullptr for an unknown format.
+  // With `volume` a 3D texture of `slices` depth (D-next-3).
   ResolvedTexture* GetOrCreate(uint32_t address, uint32_t guest_format, uint32_t width, uint32_t height,
                                uint32_t slices, bool cube = false, bool shadow = false, bool native = false,
-                               bool reduced = false);
+                               bool reduced = false, bool volume = false);
   ResolvedTexture* Find(uint32_t address, uint32_t guest_format, uint32_t width, uint32_t height,
                         uint32_t slices, bool cube = false, bool shadow = false, bool native = false,
-                        bool reduced = false);
+                        bool reduced = false, bool volume = false);
   // The texture most recently resolved to `address`, whatever its format and size; with `cube`, only
   // among the cube textures, or only among the others. nullptr if that one was invalidated (D70): the guest
   // memory holds newer data.
   ResolvedTexture* FindNewest(uint32_t address);
   ResolvedTexture* FindNewest(uint32_t address, bool cube);
+  // The 3D texture most recently resolved to `address` (D-next-3), as FindNewest.
+  ResolvedTexture* FindNewestVolume(uint32_t address);
   // After a resolve into `texture`, which covers `guest_bytes` of guest memory: the newest at its address,
   // valid again, and that memory watched (D70).
   void Touch(ResolvedTexture* texture, uint32_t guest_bytes);
@@ -307,8 +314,8 @@ class ResolvedTextures {
   Freed EndFrame(uint64_t unused_frames, uint64_t keep_bytes);
 
  private:
-  // Address, format, width, height, slices, cube, shadow, native, reduced.
-  using Key = std::tuple<uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, bool, bool, bool, bool>;
+  // Address, format, width, height, slices, cube, shadow, native, reduced, volume.
+  using Key = std::tuple<uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, bool, bool, bool, bool, bool>;
   // The memory's invalidation callback: queues the range. `exact_range`: not a CPU write (an allocation, a
   // release, a protection change, a file read).
   static std::pair<uint32_t, uint32_t> OnMemoryInvalidated(void* context, uint32_t start, uint32_t length,

@@ -6786,3 +6786,31 @@ surfaces it covers. Each copy breaks the render pass.
 
 **Revisit if:** a game draws opaque-looking passes with blending and no depth test inside its view (they would be
 spared as light), or the copies cost more than measured.
+
+## D-next-3 — Resolves into 3D textures (2026-12-03, Gustavo)
+
+**Decision:** a resolve whose destination texture is 3D (`ExecuteResolve`, the fetch constant's dimension 2) writes one
+depth slice of a host 3D texture: the size from the 3D encoding (11 bits of width, 11 of height, 10 of depth), the
+slice the call's `DestSliceOrFace`, at scale 1 (`ResolvedTextures::GetOrCreate(..., volume)`,
+`ResolvedTexture::volume`, `VolumeView`, `SliceView`'s depth slice, `FindNewestVolume`). A fetch of a 3D texture
+(`Textures::FindView`, the 3D slot) takes the newest such texture at its address, its swizzle from the host format as
+the other resolves'. DiligentCore patch 0015: a render target view of a 3D texture's depth slice is a 2D array view
+whose layers are the image's slices; DiligentCore took layer 0 for a 3D texture, so every slice's view wrote slice 0.
+1D destinations are still skipped.
+
+**Why:** Gustavo (2026-12-03), GH Warriors of Rock with GH Metallica's venues: no light beams where GH Metallica shows
+them, which the Xenos path drew. GH Warriors of Rock's housings with `smoke` (bit 0x04 of the snapshot's record) are
+drawn with a shader that multiplies by a 32x32x16 light volume; the engine's LightVolume stage (`sub_825F0CE0`) draws
+each slice into a 32x32 surface and resolves it into the volume, slice by slice (`r9` the loop's index). The resolves
+were skipped ("resolve to a texture of dimension 2: not supported yet", 26 skipped a frame in Meadowlands), the volume
+stayed the guest's zeros and the cones drew nothing (a RenderDoc capture: the cones' draws changed no pixel). WoR's own
+venues have such housings too (147 `volume2dsoftedge` with `smokeeffect true` in nine zones). GH Warriors of Rock's
+`local_docs/104` "The beams, the fog and the darkness".
+
+**Results:** Meadowlands (`ghwor_1074`, `ghwor_frame14043`): the 16 resolves a frame done (10 skipped a frame, were 26),
+the volume's 16 slices filled, the floor spots' and the rig's beams drawn as on the Xenos path; 0 errors.
+
+**Limits:** the volume is a texture of its own, not the guest's memory: a CPU read of it reads zeros (none seen). A
+resolve into a 3D texture through a reduced or shadow source follows the copy's usual scaling.
+
+**Revisit if:** a game reads a 3D resolve on the CPU, or resolves into a 3D texture's other mips.

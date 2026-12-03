@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gustavo Garcia <44309076+ElGuslml@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 15:00:00 -0600
+Subject: [PATCH] Vulkan: a render target view of a 3D texture's depth slices
+
+NativeXRenderer's patch for its D-next-3. A render target (or depth-stencil)
+view of a 3D texture is created as a 2D array view of the image, which
+VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT allows; its layers are the image's
+depth slices. The subresource range took the array slices only for array
+textures and was 0 / 1 for a 3D one, so every view of a depth slice wrote
+slice 0: GH Warriors of Rock's light volume (16 slices, one resolve each)
+had its first slice only. The view's FirstDepthSlice / NumDepthSlices are
+now its layers.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ Graphics/GraphicsEngineVulkan/src/TextureVkImpl.cpp | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/Graphics/GraphicsEngineVulkan/src/TextureVkImpl.cpp b/Graphics/GraphicsEngineVulkan/src/TextureVkImpl.cpp
+index 3fbba039a..7067c3801 100644
+--- a/Graphics/GraphicsEngineVulkan/src/TextureVkImpl.cpp
++++ b/Graphics/GraphicsEngineVulkan/src/TextureVkImpl.cpp
+@@ -851,6 +851,13 @@ VulkanUtilities::ImageViewWrapper TextureVkImpl::CreateImageView(TextureViewDesc
+         ImageViewCI.subresourceRange.baseArrayLayer = ViewDesc.FirstArraySlice;
+         ImageViewCI.subresourceRange.layerCount     = ViewDesc.NumArraySlices;
+     }
++    else if (m_Desc.Is3D() && ImageViewCI.viewType == VK_IMAGE_VIEW_TYPE_2D_ARRAY)
++    {
++        // A render target or depth-stencil view of a 3D texture is a 2D array view of the image
++        // (VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT), whose layers are its depth slices.
++        ImageViewCI.subresourceRange.baseArrayLayer = ViewDesc.FirstDepthSlice;
++        ImageViewCI.subresourceRange.layerCount     = ViewDesc.NumDepthSlices;
++    }
+     else
+     {
+         ImageViewCI.subresourceRange.baseArrayLayer = 0;
+-- 
+2.45.0
