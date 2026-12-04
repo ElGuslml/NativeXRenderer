@@ -802,6 +802,9 @@ Work left for after the planned phases.
       `native_x_renderer_ao_denoise_blur`, `native_x_renderer_ao_noise_moves`, for a game without a temporal upscaler
       (Rock Band 2: 4 passes, blur 0.5, the noise moving above 60 FPS; the grain gone in a song). Defaults as before.
       Left: a wider spatial kernel (5x5, 7x7) or temporal accumulation for still frames.
+- [x] No ambient occlusion on a view of cards (D191, 2026-12-04): a view whose depth only blended draws wrote (The
+      Beatles: Rock Band's menu, its band as flat silhouettes writing depth over their rectangles) is left without it;
+      the drummer's dark box gone, the songs' venues 600 of 600 as before. Left: cards inside a solid scene.
 - [x] A lost device says why (D190, 2026-11-28): VK_EXT_device_fault where the GPU has it; the renderer's existing loss
       check logs the driver's description, faulting addresses and vendor codes. For The Beatles: Rock Band's one loss
       at a song's load, not reproduced in ten runs.

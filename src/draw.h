@@ -59,6 +59,9 @@ class ShaderCache;
 class Textures;
 struct HostTarget;
 
+// The draw in the registers writes its first color target with a blend other than One, Zero, Add (the guest's
+// RB_BLENDCONTROL; D69's host blend for alpha to coverage does not count): it shows what is behind it.
+bool DrawBlendsRt0(const rex::graphics::RegisterFile& regs);
 // The draw in the registers tests depth, writes none, and blends into its first color target: light beams, haze,
 // particles, glows (D188, the ambient occlusion's copies).
 bool DrawIsTranslucent(const rex::graphics::RegisterFile& regs);

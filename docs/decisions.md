@@ -6777,3 +6777,31 @@ tell a page fault (a resource freed while in use) from a hang and where.
 **Cost:** none while the device lives (the extension only records); the check is the existing one every 600 frames.
 
 **Revisit if:** a driver fails a device created with the extension (then ask for it only on request).
+
+## D191 — No ambient occlusion on a view whose depth only blended draws wrote (2026-12-04, Gustavo)
+
+**Decision:** the ambient occlusion (D178) is applied only to a view in which at least one solid draw wrote the view's
+depth: a draw into the view's depth target, writing depth, whose first color target is not blended (the guest's
+`RB_BLENDCONTROL` other than One, Zero, Add; a draw writing no color, a depth pass, counts as solid; D69's host blend
+for alpha to coverage does not count, the guest's state decides). `DrawBlendsRt0` (draw.cpp; `DrawIsTranslucent` uses
+it). The flag starts false at each view (D119's start from the draws, `BeginView` with hooks); a view over two frames
+(D159) carries its first frame's into the second, also when the view is taken up at the copy. A view without a solid
+draw is counted in the log's ambient occlusion line ("N without a solid surface: D191") and left as drawn.
+
+**Why:** Gustavo (2026-12-04), The Beatles: Rock Band's main menu with the occlusion at any quality: a dark box behind
+the drummer's silhouette, gone with it off. A RenderDoc capture (TBRBRecomp `local_docs/08-ao-menu-cards.md`): the menu
+is a 3D view of flat cards (the band's silhouettes, the hills, the clouds), every depth-writing draw blended
+(SrcAlpha, InvSrcAlpha) and writing depth over its whole rectangle, transparent parts included. The drummer's card lies
+at 55.35 units, the cards beside it at 49.65: within the radius (18), the occlusion saw a recessed panel and darkened it
+(multiplier 0.57-0.88), most at its edges. On the console that depth is never seen. Cards are no surfaces to occlude
+one another; a game's solid scene always has some draw without a blend.
+
+**Results** (The Beatles: Rock Band, 1600x900, Low at half resolution): the main menu and the title 552-600 of 600
+views without a solid surface, the menu as with the occlusion off; Hello Goodbye's venue applied 600 of 600, 0 without
+one.
+
+**Limits:** a view that mixes cards and solid geometry still takes the cards' depth (the cards then occlude what is
+behind them within the radius); a game drawing its whole solid scene with a blend (alpha 1) would lose the occlusion.
+
+**Revisit if:** a game's 3D scene loses its occlusion (the log's count where a scene is drawn), or cards in a scene
+with solid geometry show the same boxes (then their depth kept out of the occlusion per draw).

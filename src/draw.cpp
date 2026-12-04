@@ -76,13 +76,17 @@ struct DrawContext {
   bool textures_kept;        // the last draw's texture look-ups hold (D139): its swizzles, signs and scales too
 };
 
-bool DrawIsTranslucent(const rg::RegisterFile& regs) {
-  reg::RB_DEPTHCONTROL depth = draw_util::GetNormalizedDepthControl(regs);
-  if (!depth.z_enable || depth.z_write_enable) return false;
+bool DrawBlendsRt0(const rg::RegisterFile& regs) {
   if (!(regs.values[rg::XE_GPU_REG_RB_COLOR_MASK] & 0xF)) return false;
   auto blend = regs.Get<reg::RB_BLENDCONTROL>(reg::RB_BLENDCONTROL::rt_register_indices[0]);
   return !(blend.color_srcblend == xenos::BlendFactor::kOne && blend.color_destblend == xenos::BlendFactor::kZero &&
            blend.color_comb_fcn == xenos::BlendOp::kAdd);
+}
+
+bool DrawIsTranslucent(const rg::RegisterFile& regs) {
+  reg::RB_DEPTHCONTROL depth = draw_util::GetNormalizedDepthControl(regs);
+  if (!depth.z_enable || depth.z_write_enable) return false;
+  return DrawBlendsRt0(regs);
 }
 
 namespace {

@@ -303,6 +303,10 @@ uint32_t g_scene_scaled = 0;  // applications since the last stats line
 bool g_ao = false;
 AmbientOcclusion g_ambient_occlusion;
 uint32_t g_ao_applied = 0, g_ao_no_camera = 0;  // since the last stats line
+// D191: a solid draw (no blend) wrote the view's depth; for a view over two frames (D159), its first frame's; views left
+// without the occlusion for want of one, since the stats line.
+bool g_ao_solid_depth = false, g_paused_solid_depth = false;
+uint32_t g_ao_no_solid = 0;
 // D188: the view's surfaces copied in this view, a depth-writing draw into it since the last copy, its copies; since
 // the stats line, the copies.
 bool g_ao_surfaces_copied = false, g_ao_solid_since_copy = false;
@@ -1337,6 +1341,8 @@ void ExecuteDraw(const Command& c) {
       ++g_ao_copies;
     }
   }
+  // D191: whether this draw blends into its color (the guest's registers, before the draw changes any for itself).
+  const bool blends_rt0 = g_ao && DrawBlendsRt0(*g_registers);
   {
     // D151: its vertex ranges requested with its window's.
     const uint64_t index = g_queue.running_index();
@@ -1401,6 +1407,7 @@ void ExecuteDraw(const Command& c) {
     g_scene_view = scene = true;
     g_ao_surfaces_copied = g_ao_solid_since_copy = false;  // D188
     g_ao_copies_in_view = 0;
+    g_ao_solid_depth = g_pair_continues && g_paused_solid_depth;  // D191: a paused view goes on with its first frame's
     g_scene_color = g_scene_depth = nullptr;
     if (awaiting_pair_view) {
       ++(g_draw->last_depth_write() ? g_pair_stats.started_writing : g_pair_stats.started_testing);
@@ -1426,6 +1433,11 @@ void ExecuteDraw(const Command& c) {
       g_scene_depth = targets[4];
       g_scene_depth_surface = Tiled(c.surfaces[4]);
     }
+  }
+  // D191: a solid surface in the view's depth. Cards drawn with alpha blending that write depth over their whole
+  // rectangle (The Beatles: Rock Band's menu, its band as flat silhouettes) are no surfaces to occlude one another.
+  if (scene && !blends_rt0 && targets[4] && targets[4] == g_scene_depth && g_draw->last_depth_write()) {
+    g_ao_solid_depth = true;
   }
 }
 
@@ -1596,6 +1608,7 @@ void UpscaleScene();
 void PauseView() {
   g_paused_reduced = g_reduced && g_auto_reduced;
   g_paused_view = g_scene_view && g_scene_color && g_scene_depth;
+  g_paused_solid_depth = g_paused_view && g_ao_solid_depth;  // D191
   g_paused_depth = g_scene_depth_surface;
   g_view_paused = true;
   g_scene_view = false;
@@ -1643,6 +1656,7 @@ void ExecuteResolve(const Command& c) {
     g_scene_depth = TargetFor(g_paused_depth);
     if (g_scene_depth) CarryColorIntoDepth(g_paused_depth, g_scene_depth);
     g_scene_view = g_scene_color && g_scene_depth;
+    g_ao_solid_depth = g_paused_solid_depth;  // D191: the restored scene is the first frame's
     if (g_scene_view) ++g_pair_stats.taken_up_at_copy;
   }
   // D174: the scene antialiased on its reduced image before the spatial filter: not again at this copy.
@@ -2057,6 +2071,7 @@ void ExecuteBeginView(const Command& c) {
   g_scene_view = c.has_matrix;
   if (g_scene_view) g_scene_view_projection = c.matrix;
   g_scene_color = g_scene_depth = nullptr;
+  g_ao_solid_depth = false;  // D191
 }
 
 // D178: the ambient occlusion on the main 3D view's color, from its depth, as one operation of the record queue (its
@@ -2066,6 +2081,11 @@ void ApplyAmbientOcclusion() {
   HostTarget* depth = g_scene_depth;
   if (!color || !depth || !color->view || !color->srv || !depth->srv || color->samples != 1 || depth->samples != 1 ||
       color->width != depth->width || color->height != depth->height) {
+    return;
+  }
+  // D191: a view whose depth only blended draws wrote (flat cards with transparent parts) has no surface to occlude.
+  if (!g_ao_solid_depth) {
+    ++g_ao_no_solid;
     return;
   }
   AmbientOcclusion::Camera camera;
@@ -3756,10 +3776,10 @@ void ExecuteFrameEnd(const Command& c) {
     }
     if (g_ao) {
       REXLOG_INFO("[native_x_renderer] renderer: frame {}: ambient occlusion (D178) applied {} times in {} frames "
-                  "({} with the last view's camera, {} views without one); its surfaces copied before translucent "
-                  "draws {} times (D188)",
+                  "({} with the last view's camera, {} views without one, {} without a solid surface: D191); its "
+                  "surfaces copied before translucent draws {} times (D188)",
                   frame, std::exchange(g_ao_applied, 0u), g_uploads.frames, std::exchange(g_ao_last_camera_used, 0u),
-                  std::exchange(g_ao_no_camera, 0u), std::exchange(g_ao_copies, 0u));
+                  std::exchange(g_ao_no_camera, 0u), std::exchange(g_ao_no_solid, 0u), std::exchange(g_ao_copies, 0u));
     }
     if (g_spatial) {
       REXLOG_INFO("[native_x_renderer] renderer: frame {}: the 3D view scaled up on its own (D174) {} times in {} "
