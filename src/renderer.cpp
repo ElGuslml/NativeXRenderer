@@ -3914,6 +3914,7 @@ void ExecuteFrameEnd(const Command& c) {
       REXLOG_ERROR("[native_x_renderer] DiligentCore's command queue is {} submissions behind while frames complete: "
                    "the Vulkan device is probably lost (DiligentCore does not report it in release builds)",
                    fences.queue_next - fences.queue_completed);
+      g_device->ReportDeviceFault();  // D190
     }
     LogMeasured(frame, pacing, gpu, not_shown, record_sleeps, skipped_for_pipelines, device_used_mb);
     {

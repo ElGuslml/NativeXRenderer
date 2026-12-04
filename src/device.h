@@ -92,6 +92,9 @@ class Device {
     uint64_t frames_presented, frames_completed, queue_next, queue_completed;
   };
   FenceState GetFenceState();
+  // D190: logs what the driver says about a lost device (VK_EXT_device_fault: its description, the faulting addresses
+  // and the vendor's codes), where the device was created with it; otherwise says it cannot.
+  void ReportDeviceFault();
   // Frames presented so far, and the last one the GPU finished.
   uint64_t frames_presented() const { return frame_.load(std::memory_order_acquire); }
   // The frames presented once every Present prepared so far has run (D154: Present may run on the record thread, after
@@ -110,6 +113,7 @@ class Device {
   void* window_ = nullptr;
   bool dynamic_rendering_ = false;
   bool pipeline_library_ = false;
+  bool device_fault_ = false;  // D190: created with VK_EXT_device_fault
   uint32_t max_viewport_[2] = {16384, 16384};
   Diligent::RefCntAutoPtr<Diligent::IRenderDevice> device_;
   Diligent::RefCntAutoPtr<Diligent::IDeviceContext> context_;

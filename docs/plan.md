@@ -802,6 +802,9 @@ Work left for after the planned phases.
       `native_x_renderer_ao_denoise_blur`, `native_x_renderer_ao_noise_moves`, for a game without a temporal upscaler
       (Rock Band 2: 4 passes, blur 0.5, the noise moving above 60 FPS; the grain gone in a song). Defaults as before.
       Left: a wider spatial kernel (5x5, 7x7) or temporal accumulation for still frames.
+- [x] A lost device says why (D190, 2026-11-28): VK_EXT_device_fault where the GPU has it; the renderer's existing loss
+      check logs the driver's description, faulting addresses and vendor codes. For The Beatles: Rock Band's one loss
+      at a song's load, not reproduced in ten runs.
 - [x] The pipeline list's shader scan at every byte (D189, 2026-11-28): Harmonix's packed `./xbox_shaders` put a third
       of The Beatles: Rock Band's containers (and some of Rock Band 2's) off a dword; the scan found 2,374 of its 4,358
       programs, now all (Rock Band 2: 1,290 -> 1,458).

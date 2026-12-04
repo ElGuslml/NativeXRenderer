@@ -184,6 +184,63 @@ bool PipelineLibrarySupported(bool nvidia_only, uint32_t chosen_vendor, uint32_t
 #endif
 }
 
+// D190: whether the GPU Vulkan picks reports what happened when its device is lost (VK_EXT_device_fault with its
+// deviceFault feature), asked through the loader as PipelineLibrarySupported does.
+bool DeviceFaultSupported(uint32_t chosen_vendor, uint32_t chosen_device) {
+#ifdef _WIN32
+  HMODULE loader = LoadLibraryW(L"vulkan-1.dll");
+  if (!loader) return false;
+  auto get = [&](const char* name) { return reinterpret_cast<void*>(GetProcAddress(loader, name)); };
+  auto create_instance = reinterpret_cast<PFN_vkCreateInstance>(get("vkCreateInstance"));
+  auto destroy_instance = reinterpret_cast<PFN_vkDestroyInstance>(get("vkDestroyInstance"));
+  auto enumerate_devices = reinterpret_cast<PFN_vkEnumeratePhysicalDevices>(get("vkEnumeratePhysicalDevices"));
+  auto properties = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(get("vkGetPhysicalDeviceProperties"));
+  auto features2 = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(get("vkGetPhysicalDeviceFeatures2"));
+  auto extensions = reinterpret_cast<PFN_vkEnumerateDeviceExtensionProperties>(get("vkEnumerateDeviceExtensionProperties"));
+  if (!create_instance || !destroy_instance || !enumerate_devices || !properties || !features2 || !extensions) {
+    return false;
+  }
+  VkApplicationInfo application{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+  application.apiVersion = VK_API_VERSION_1_3;
+  VkInstanceCreateInfo info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+  info.pApplicationInfo = &application;
+  VkInstance instance = VK_NULL_HANDLE;
+  if (create_instance(&info, nullptr, &instance) != VK_SUCCESS) return false;
+  bool supported = false;
+  uint32_t count = 0;
+  enumerate_devices(instance, &count, nullptr);
+  std::vector<VkPhysicalDevice> devices(count);
+  if (count) enumerate_devices(instance, &count, devices.data());
+  for (VkPhysicalDevice device : devices) {
+    VkPhysicalDeviceProperties p{};
+    properties(device, &p);
+    if (chosen_vendor) {
+      if (p.vendorID != chosen_vendor || p.deviceID != chosen_device) continue;
+    } else if (p.deviceType != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU && devices.size() > 1) {
+      continue;
+    }
+    uint32_t extension_count = 0;
+    extensions(device, nullptr, &extension_count, nullptr);
+    std::vector<VkExtensionProperties> list(extension_count);
+    if (extension_count) extensions(device, nullptr, &extension_count, list.data());
+    bool fault = false;
+    for (const VkExtensionProperties& e : list) fault |= std::strcmp(e.extensionName, VK_EXT_DEVICE_FAULT_EXTENSION_NAME) == 0;
+    if (!fault) continue;
+    VkPhysicalDeviceFaultFeaturesEXT f{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT};
+    VkPhysicalDeviceFeatures2 all_features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f};
+    features2(device, &all_features);
+    supported = f.deviceFault == VK_TRUE;
+    break;
+  }
+  destroy_instance(instance, nullptr);
+  return supported;
+#else
+  (void)chosen_vendor;
+  (void)chosen_device;
+  return false;
+#endif
+}
+
 // D181: the machine, for a player's log to answer what it ran on: the processor and memory (machine.h), the GPU's
 // driver and memory heaps, and the device limits and formats that a decision assumes (a single 512 MB storage buffer,
 // the dynamic uniform buffers and sampled images a draw binds, sparse residency for the SDK's own shared memory, 16-bit
@@ -343,10 +400,28 @@ bool Device::Create(void* native_window, bool half_precision, uint32_t compile_t
       library = PipelineLibrarySupported(library_mode == "auto", chosen_vendor, chosen_device, library_reason);
     }
   }
+  // D190: VK_EXT_device_fault where the GPU has it, so that a lost device says why (ReportDeviceFault).
+  VkPhysicalDeviceFaultFeaturesEXT fault_features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT};
+  fault_features.deviceFault = VK_TRUE;
+  device_fault_ = DeviceFaultSupported(chosen_vendor, chosen_device);
+  std::vector<const char*> device_extensions;
+  void* extension_features = nullptr;
   if (library) {
-    create_info.DeviceExtensionCount = uint32_t(std::size(kLibraryExtensions));
-    create_info.ppDeviceExtensionNames = kLibraryExtensions;
-    create_info.pDeviceExtensionFeatures = &library_features;
+    device_extensions.assign(std::begin(kLibraryExtensions), std::end(kLibraryExtensions));
+    extension_features = &library_features;
+  }
+  if (device_fault_) {
+    device_extensions.push_back(VK_EXT_DEVICE_FAULT_EXTENSION_NAME);
+    if (extension_features) {
+      library_features.pNext = &fault_features;
+    } else {
+      extension_features = &fault_features;
+    }
+  }
+  if (!device_extensions.empty()) {
+    create_info.DeviceExtensionCount = uint32_t(device_extensions.size());
+    create_info.ppDeviceExtensionNames = device_extensions.data();
+    create_info.pDeviceExtensionFeatures = extension_features;
   }
   // Every draw maps its constant buffers from the dynamic heap (system, bool/loop and fetch constants:
   // 1.4 KB, plus the float constants its shaders use), with several frames in flight.
@@ -379,6 +454,8 @@ bool Device::Create(void* native_window, bool half_precision, uint32_t compile_t
     if (library && !dynamic_rendering_) library_reason = "the device has no dynamic rendering (D130)";
     REXLOG_INFO("[native_x_renderer] game pipelines linked from parts (graphics pipeline libraries, D132): {}",
                 pipeline_library_ ? std::string("on") : "off: " + library_reason);
+    REXLOG_INFO("[native_x_renderer] reports of a lost device (VK_EXT_device_fault, D190): {}",
+                device_fault_ ? "on" : "off (the GPU or driver lacks it)");
     REXLOG_INFO("[native_x_renderer] drawing with {} (D130)",
                 dynamic_rendering_ ? "dynamic rendering"
                 : REXCVAR_GET(native_x_renderer_dynamic_rendering) ? "render passes: the device has no dynamic rendering"
@@ -497,6 +574,56 @@ bool Device::UpdateSize() {
   const auto& desc = swap_chain_->GetDesc();
   if (desc.Width != width || desc.Height != height) swap_chain_->Resize(width, height);
   return true;
+}
+
+void Device::ReportDeviceFault() {
+#ifdef _WIN32
+  if (!device_fault_) {
+    REXLOG_ERROR("[native_x_renderer] the device was created without VK_EXT_device_fault (the GPU or driver lacks it): "
+                 "no report of what was lost (D190)");
+    return;
+  }
+  RefCntAutoPtr<IRenderDeviceVk> vk(device_, IID_RenderDeviceVk);
+  HMODULE loader = GetModuleHandleW(L"vulkan-1.dll");
+  auto get_device_proc =
+      loader ? reinterpret_cast<PFN_vkGetDeviceProcAddr>(GetProcAddress(loader, "vkGetDeviceProcAddr")) : nullptr;
+  auto get_fault = vk && get_device_proc ? reinterpret_cast<PFN_vkGetDeviceFaultInfoEXT>(
+                                               get_device_proc(vk->GetVkDevice(), "vkGetDeviceFaultInfoEXT"))
+                                         : nullptr;
+  if (!get_fault) {
+    REXLOG_ERROR("[native_x_renderer] vkGetDeviceFaultInfoEXT not found: no report of what was lost (D190)");
+    return;
+  }
+  VkDeviceFaultCountsEXT counts{VK_STRUCTURE_TYPE_DEVICE_FAULT_COUNTS_EXT};
+  VkResult result = get_fault(vk->GetVkDevice(), &counts, nullptr);
+  if (result != VK_SUCCESS && result != VK_INCOMPLETE) {
+    REXLOG_ERROR("[native_x_renderer] device fault: vkGetDeviceFaultInfoEXT returned {} (the device may not be lost)",
+                 int(result));
+    return;
+  }
+  std::vector<VkDeviceFaultAddressInfoEXT> addresses(counts.addressInfoCount);
+  std::vector<VkDeviceFaultVendorInfoEXT> vendors(counts.vendorInfoCount);
+  counts.vendorBinarySize = 0;  // the vendor's binary dump is not kept
+  VkDeviceFaultInfoEXT info{VK_STRUCTURE_TYPE_DEVICE_FAULT_INFO_EXT};
+  info.pAddressInfos = addresses.empty() ? nullptr : addresses.data();
+  info.pVendorInfos = vendors.empty() ? nullptr : vendors.data();
+  result = get_fault(vk->GetVkDevice(), &counts, &info);
+  REXLOG_ERROR("[native_x_renderer] device fault (D190): \"{}\" ({} address records, {} vendor records, result {})",
+               info.description, counts.addressInfoCount, counts.vendorInfoCount, int(result));
+  static const char* const kTypes[] = {"none", "read with an invalid pointer", "write with an invalid pointer",
+                                       "execute with an invalid pointer", "instruction pointer unknown",
+                                       "instruction pointer invalid", "instruction pointer of the fault"};
+  for (const VkDeviceFaultAddressInfoEXT& a : addresses) {
+    const uint32_t type = uint32_t(a.addressType);
+    REXLOG_ERROR("[native_x_renderer] device fault: {} at {:#x} (within {:#x} bytes)",
+                 type < std::size(kTypes) ? kTypes[type] : "an unknown kind of fault", a.reportedAddress,
+                 a.addressPrecision);
+  }
+  for (const VkDeviceFaultVendorInfoEXT& v : vendors) {
+    REXLOG_ERROR("[native_x_renderer] device fault: vendor \"{}\", code {:#x}, data {:#x}", v.description,
+                 v.vendorFaultCode, v.vendorFaultData);
+  }
+#endif
 }
 
 Device::FenceState Device::GetFenceState() {

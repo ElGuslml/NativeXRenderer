@@ -6758,3 +6758,22 @@ profile handed its file over at its four byte offsets instead: a game-side worka
 needs 23 bits of magic, plausible sizes and a section inside the buffer; one would only add a candidate no draw uses.
 
 **Revisit if:** a game's archives hold large uncompressed data where a false container shows up in the counts.
+
+## D190 — A lost device says why: VK_EXT_device_fault (2026-11-28, Gustavo)
+
+**Decision:** where the GPU has `VK_EXT_device_fault` with its `deviceFault` feature (asked through the loader before
+the device is made, as D132's extensions: `DeviceFaultSupported`), the device is created with it, chained after the
+pipeline library's features when both are on. When the renderer sees DiligentCore's queue fall behind while frames
+complete (its existing check: the device is probably lost), `Device::ReportDeviceFault` logs what the driver says:
+its description, each address record (a read, write or execution through an invalid pointer, or the instruction
+pointer, with its precision) and each vendor record (its description, code and data). The startup log says whether
+the reports are on.
+
+**Why:** The Beatles: Rock Band lost its Vulkan device once at a song's load (3440x1440, render scale 2.69 x 2.0,
+160 FPS, ultrawide): the picture froze while the game went on. DiligentCore reports no Vulkan error in release builds
+and the library only saw the queue stop; ten runs with the same options did not reproduce it. A player's next log will
+tell a page fault (a resource freed while in use) from a hang and where.
+
+**Cost:** none while the device lives (the extension only records); the check is the existing one every 600 frames.
+
+**Revisit if:** a driver fails a device created with the extension (then ask for it only on request).
