@@ -802,6 +802,10 @@ Work left for after the planned phases.
       `native_x_renderer_ao_denoise_blur`, `native_x_renderer_ao_noise_moves`, for a game without a temporal upscaler
       (Rock Band 2: 4 passes, blur 0.5, the noise moving above 60 FPS; the grain gone in a song). Defaults as before.
       Left: a wider spatial kernel (5x5, 7x7) or temporal accumulation for still frames.
+- [x] Occlusion queries answered per use (D192, 2026-12-04): for a profile with `queries_answered_per_use`, Query
+      GetData gives each use its own count (waiting up to `native_x_renderer_query_wait_ms` for the GPU, else "not
+      ready"). The Beatles: Rock Band's flares (a ring of 256 query ids) took one another's counts and blinked; now
+      even, 0 "not ready" at 60 and 160 FPS, the longest wait 1.2 ms. Left: whether the console counts 2x MSAA samples.
 - [x] No ambient occlusion on a view of cards (D191, 2026-12-04): a view whose depth only blended draws wrote (The
       Beatles: Rock Band's menu, its band as flat silhouettes writing depth over their rectangles) is left without it;
       the drummer's dark box gone, the songs' venues 600 of 600 as before. Left: cards inside a solid scene.

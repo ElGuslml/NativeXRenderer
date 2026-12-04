@@ -47,5 +47,9 @@ void OnFrameEnd(uint32_t frame);
 // D171: TextureLock on the thread that draws: a texture the GPU resolved into since it was last read back is copied
 // back into guest memory, and the call returns once it is there.
 void OnTextureLock(PPCContext& ctx, const uint8_t* base);
+// D192: Query GetData on the thread that draws, with Profile::queries_answered_per_use: its arguments at its entry, and
+// at its end the answer for the query's last use, its own count (or "not ready"), in place of the guest's.
+void OnQueryGetDataEnter(const PPCContext& ctx);
+void OnQueryGetDataLeave(PPCContext& ctx, uint8_t* base);
 
 }  // namespace native_x_renderer::renderer

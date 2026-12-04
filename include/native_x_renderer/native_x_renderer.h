@@ -222,6 +222,13 @@ struct Profile {
   // looked worse for those 2 bits (POTCAWE's journal page: the text's soft shadow came out as a hard light halo, D137;
   // the cvar native_x_renderer_float_7e3_full_alpha turns it off).
   bool float_7e3_full_alpha = false;
+  // The game reads each occlusion query with Query GetData a frame or more after issuing it, and gives its query
+  // objects to different things from use to use (The Beatles: Rock Band's flares: a ring of 256 query ids, a new one
+  // per test, each read in the next frame). The latest count for a query's address (D32) is then another thing's, and
+  // the flares flickered. With this, GetData answers each use with its own count, measured on the host, waiting for the
+  // GPU up to native_x_renderer_query_wait_ms when it has not arrived, else "not ready" (D192). The game hooks
+  // QueryGetData. false: D32's answer (the latest count for the address, written by the command processor).
+  bool queries_answered_per_use = false;
   // Float constants in which the game gives its shaders the size of a texture they sample, as (width, height,
   // 1 / width, 1 / height), to compute texel positions themselves (POTCAWE's shadow maps: a bilinear filter of four
   // point samples on the map's texels). A resolve result is larger on the host (the render scale, the shadow scale,

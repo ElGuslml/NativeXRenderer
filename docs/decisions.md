@@ -6805,3 +6805,50 @@ behind them within the radius); a game drawing its whole solid scene with a blen
 
 **Revisit if:** a game's 3D scene loses its occlusion (the log's count where a scene is drawn), or cards in a scene
 with solid geometry show the same boxes (then their depth kept out of the occlusion per draw).
+
+## D192 — Occlusion queries answered per use through Query GetData, for a game that reuses query objects (2026-12-04, Gustavo)
+
+**Decision:** for a profile with `queries_answered_per_use` (`native_x_renderer_queries_per_use`, on by default, only
+for such a profile), each `Issue(END)` of an occlusion query is a use, numbered on the game's thread (`CaptureQuery`);
+the number goes with the command to the host query (`OcclusionQueries::End(..., use)`), and the count that arrives is
+kept by use (the last 4,096). A hook on Query GetData (`Call::kQueryGetData`: its arguments at the call, its answer at
+the return) answers for the query's last use:
+- a use of a frame already presented (the game's frame count, `OnFrameEnd`): its own count (S_OK, the count written to
+  `data` in 32 or 64 bits) once it has arrived. Until then the game's thread asks the renderer's thread (its poller,
+  D86, woken) to collect for it; that thread waits for the frames presented so far to finish on the GPU
+  (`Device::WaitForFrame`). After `native_x_renderer_query_wait_ms` (4 ms) the answer is S_FALSE, "not ready", which
+  is what the console's GPU answers while the query is unfinished. A use that got no host query (over the frame's
+  budget, D62, or dropped) is "not ready" too. Without a renderer thread the game's thread collects itself.
+- a use of the frame not presented yet: the command processor's answer is left (D32).
+The log says it at the start and every 600 frames ("Query GetData per use (D192): ... at once, ... after waiting, ...
+not ready, ... left ...; waits, ms in all, the longest").
+
+**Why:** Gustavo (2026-12-04), The Beatles: Rock Band with NativeXRenderer only: in the Ed Sullivan Theater the
+balcony's lights had a glow that came and went from frame to frame. The engine's flares (Milo's RndFlare, TBRBRecomp
+`src/native_x_renderer_tbrb.cpp`): after the 3D scene, each frame reads last frame's results (Query GetData), then
+draws each flare's point and rectangle inside new queries. The query ids come from a ring of 256, each with two query
+objects for the frame's parity: 512 objects, a new one for each test. D32 answers an end event with the latest count
+that arrived for its sample count address. The host is one or two frames behind, and the ring has moved on, so that
+count was another flare's (or another frame's): each flare took another's visibility, and the glows blinked. D67's
+"revisit if" foresaw this: answers must come from the same use.
+
+**Results** (The Beatles: Rock Band, I Want To Hold Your Hand with autoplay, 1600x900):
+- 60 FPS (`tbrb_058`): 0 "not ready" and 0 left in every 600-frame window; with flares on screen 66-600 waits a
+  window, the longest 1.11 ms (0.1-0.3 ms on average); frame interval 16.67 ms. The balcony's glows are even and stay
+  the same from shot to shot.
+- 160 FPS (`tbrb_059`): 0 "not ready", 0 left; the longest wait 1.16 ms (387 in a window, 0.79 ms each); frame
+  interval 6.26 ms on average, 7.86 ms at most, as in the windows without flares. No frame lost.
+- The Xenos path (D3D12) at the same moment of the song (autoplay repeats it: the same score, 21,427): the balcony's
+  bulbs are smaller with less glow; the spotlights' large glows show on both. That path measures each query by
+  waiting for the GPU on the command processor's thread at the end event (`EndGuestOcclusionQuery`), and runs at 57-58
+  FPS there. Which look the console has was not compared (no footage of the hardware); not changed.
+- Gustavo at 3440x1440, 160 FPS, ultrawide: several songs, the glows steady.
+
+**Limits:** the wait is on the game's thread (up to about 1 ms in a frame with flares); a game that reads a query in
+the frame that issued it keeps D32's answer; the counts are the guest's pixels (the host's divided by the render
+scale) where the game draws to 2x MSAA targets: if the console's counter counts samples there, these counts are half
+of its counts.
+
+**Revisit if:** the log counts "not ready" answers (the GPU more than 4 ms behind: the game keeps a flare's last
+result); another game reads its queries a frame later from objects it reuses (its profile turns this on); footage of
+the console shows the glows' size.

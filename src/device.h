@@ -105,6 +105,8 @@ class Device {
   // Whether the window's client area is the swap chain's and not empty: Present needs no resize (UpdateSize) then.
   bool SizeUnchanged() const;
   uint64_t frames_completed() const { return frame_fence_->GetCompletedValue(); }
+  // Waits until the GPU has finished frame `frame` (the frame fence; D192's occlusion query answers).
+  void WaitForFrame(uint64_t frame) { frame_fence_->Wait(frame); }
 
  private:
   // Waits until the GPU has finished the frame kMaxFramesInFlight frames back (Present's wait).

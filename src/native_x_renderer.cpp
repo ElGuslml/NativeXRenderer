@@ -172,6 +172,11 @@ void Enter(Call call, PPCContext& ctx, uint8_t* base) {
       g_render_thread.load(std::memory_order_relaxed) == internal::CurrentThreadId()) {
     renderer::OnTextureLock(ctx, base);
   }
+  // D192: an occlusion query read by the game on the thread that draws: answered with its use's own count.
+  if (!nested && call == Call::kQueryGetData && g_renderer &&
+      g_render_thread.load(std::memory_order_relaxed) == internal::CurrentThreadId()) {
+    renderer::OnQueryGetDataEnter(ctx);
+  }
   if (!t_tracked) return;
   if (g_tracker) g_tracker->Enter(call, ctx.r3.u32, base, nested);
   if (g_renderer) renderer::OnEnter(call, ctx, base, nested);
@@ -179,6 +184,7 @@ void Enter(Call call, PPCContext& ctx, uint8_t* base) {
 
 void Leave(Call call, PPCContext& ctx, uint8_t* base) {
   bool nested = --t_depth > 0;
+  if (!nested && call == Call::kQueryGetData && g_renderer) renderer::OnQueryGetDataLeave(ctx, base);  // D192
   if (!nested && t_lean) {
     // D140: nothing to do unless the setter wrote packets; then they are read as a tracked call's.
     t_lean = false;

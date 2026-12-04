@@ -60,6 +60,8 @@
 #include <mutex>
 #include <span>
 #include <string>
+#include <thread>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -119,6 +121,13 @@ REXCVAR_DEFINE_BOOL(native_x_renderer_read_back_locks, true, "NativeXRenderer",
                     "A texture the GPU resolved into, locked by the game, is copied back into guest memory before the "
                     "lock returns, as the console's memory holds the resolve (D171): the CPU reads what the GPU drew "
                     "(Rock Band 2's faces and instrument finishes). Needs the game's TextureLock hook");
+REXCVAR_DEFINE_BOOL(native_x_renderer_queries_per_use, true, "NativeXRenderer",
+                    "For a game whose profile asks for it (The Beatles: Rock Band's flares), Query GetData answers each "
+                    "use of an occlusion query with its own count (D192); false: the latest count for its address, as "
+                    "the command processor writes it (D32)");
+REXCVAR_DEFINE_DOUBLE(native_x_renderer_query_wait_ms, 4.0, "NativeXRenderer",
+                      "D192: how long Query GetData waits for the GPU when a use's count has not arrived; then it "
+                      "answers \"not ready\", as the console's GPU does when it has not finished the query");
 REXCVAR_DEFINE_BOOL(native_x_renderer_skip_steady_passes, true, "NativeXRenderer",
                     "A pass the game draws frame after frame does not wait for its pipelines as other offscreen draws "
                     "do: skipped until they are ready, it mends itself, and a slow pipeline does not stop the game "
@@ -332,6 +341,21 @@ OverlayMotion g_overlay_motion;
 std::vector<float> g_overlay_positions;
 OcclusionQueries g_queries;  // the guest's occlusion queries (D32)
 bool g_queries_on = false;
+// D192: Query GetData answers each use with its own count. On the game's D3D thread: each guest query object's last
+// use (from 1) and the frame it was ended in; the frames ended so far; GetData's arguments, from its entry.
+bool g_queries_per_use = false;
+struct QueryUse {
+  uint64_t use = 0;
+  uint32_t frame = 0;
+};
+std::unordered_map<uint32_t, QueryUse> g_query_uses;
+uint64_t g_last_query_use = 0;
+uint32_t g_game_frame = 0;
+struct QueryGetDataCall {
+  uint32_t query = 0, data = 0, size = 0;
+  bool on = false;
+};
+thread_local QueryGetDataCall t_get_data;
 RenderScale g_scale;  // host pixels per guest pixel (D37), per axis when filling the output (D43)
 double g_aspect_factor = 1.0;  // g_scale.x / g_scale.y: how much wider the image is than the game's
 bool g_aspect_box = false;     // the draws are a 2D layer kept at the game's aspect ratio (D43)
@@ -2054,8 +2078,34 @@ void ExecuteQuery(const Command& c) {
     // A synchronization point of the record queue: whether a query is open is read by prepare (UpscaleScene).
     g_device->queue().Sync([](IDeviceContext* context) { g_queries.Begin(context); });
   } else if (flags & 1) {
-    g_device->queue().Sync([&c](IDeviceContext* context) { g_queries.End(context, c.address); });
+    g_device->queue().Sync([&c](IDeviceContext* context) { g_queries.End(context, c.address, c.query_use); });
   }
+}
+
+// D192: collects the occlusion query results until `use`'s has arrived or `deadline` has passed, waiting for the frames
+// presented so far to finish on the GPU (the game asks for a use of a frame it has presented). On the thread that runs
+// the commands: the renderer's (its poller, at the game's request), or the game's without it.
+void CollectQueryUse(uint64_t use, std::chrono::steady_clock::time_point deadline) {
+  uint64_t samples = 0;
+  for (;;) {
+    g_queries.Collect();
+    if (g_queries.Find(use, &samples) != OcclusionQueries::UseResult::kPending) return;
+    if (std::chrono::steady_clock::now() >= deadline) return;
+    // A Present the record thread has not run yet (D154) counts once it has: until then, the frames before it.
+    const uint64_t presented = g_device->frames_presented();
+    if (g_device->frames_completed() < presented) {
+      g_device->WaitForFrame(presented);
+    } else {
+      std::this_thread::yield();
+    }
+  }
+}
+
+// The renderer's poller (D86's, woken by the game's GetData): collects for the use the game waits for, if any.
+void PollQueryWaits() {
+  uint64_t use = 0;
+  std::chrono::steady_clock::time_point deadline;
+  if (g_queries.Wanted(&use, &deadline)) CollectQueryUse(use, deadline);
 }
 
 // The game's aspect box (D43) and its views (D47), in the order of its draws.
@@ -2891,6 +2941,13 @@ void CaptureQuery(const Arguments& a, const PacketScan& scan) {
   Capture capture(Command::Type::kQuery);
   capture.command.r = a.r;
   capture.command.address = address;
+  // D192: an end is the query object's next use, which its GetData answers.
+  if (g_queries_per_use && (a.r[1] & 1) && !(a.r[1] & 2)) {
+    QueryUse& use = g_query_uses[a.r[0]];
+    use.use = ++g_last_query_use;
+    use.frame = g_game_frame;
+    capture.command.query_use = use.use;
+  }
 }
 
 // Present: the front buffer's fetch constant. The tracker's record goes too, so that it stays short in
@@ -3054,6 +3111,14 @@ bool Initialize(const Profile& profile, rex::system::IGraphicsSystem* graphics, 
                          rex::cvar::Query<bool>("occlusion_query_enable");
   g_queries_on = measure_queries && g_queries.Initialize(device->device()) &&
                  graphics->SetOcclusionQueryResolver(&OcclusionQueries::Resolve, &g_queries);
+  // D192: GetData answers each use with its own count, for a game that reads its queries a frame later and gives its
+  // query objects to different things.
+  g_queries_per_use = g_queries_on && profile.queries_answered_per_use && REXCVAR_GET(native_x_renderer_queries_per_use);
+  if (g_queries_per_use) {
+    REXLOG_INFO("[native_x_renderer] occlusion queries answered per use (D192): Query GetData gives each use its own "
+                "count, waiting up to {} ms for the GPU, else \"not ready\"",
+                REXCVAR_GET(native_x_renderer_query_wait_ms));
+  }
   // Samples are counted at the render scale and reported at the game's (D32, D37).
   g_queries.SetSampleScale(double(g_scale.x) * double(g_scale.y));
   if (!measure_queries) {
@@ -3342,7 +3407,12 @@ bool Initialize(const Profile& profile, rex::system::IGraphicsSystem* graphics, 
     }
   }
   CommandQueue::Poller poller = nullptr;
-  if (g_present_with_swaps) poller = [] { PresentPending(); };
+  if (g_present_with_swaps || g_queries_per_use) {
+    poller = [] {
+      if (g_present_with_swaps) PresentPending();
+      if (g_queries_per_use) PollQueryWaits();  // D192
+    };
+  }
   g_queue.Start(threaded, &Execute, poller);
   bool precise_gate = false;
   if (threaded) {
@@ -3452,6 +3522,61 @@ void OnLeave(const TrackedCall& tracked, StateTracker& tracker, PPCContext& ctx,
   }
 }
 
+// D192: Query GetData(query, data, size, flags) on the game's D3D thread. Its arguments, kept for its end.
+void OnQueryGetDataEnter(const PPCContext& ctx) {
+  t_get_data.on = g_queries_per_use;
+  if (!t_get_data.on) return;
+  t_get_data.query = ctx.r3.u32;
+  t_get_data.data = ctx.r4.u32;
+  t_get_data.size = ctx.r5.u32;
+}
+
+// The answer for the query's last use: its own count (S_OK, the count in `data`), "not ready" (S_FALSE) while it has
+// not arrived after the wait, or the guest's (the command processor's, D32) for a use of a frame not presented yet:
+// a game that reads in the same frame waits for the GPU the host has not been given yet.
+void OnQueryGetDataLeave(PPCContext& ctx, uint8_t* base) {
+  if (!t_get_data.on) return;
+  t_get_data.on = false;
+  auto it = g_query_uses.find(t_get_data.query);
+  if (it == g_query_uses.end()) return;  // not an occlusion query measured here
+  const QueryUse use = it->second;
+  if (use.frame >= g_game_frame) {
+    g_queries.CountAnswer(&OcclusionQueries::Stats::use_left);
+    return;
+  }
+  uint64_t samples = 0;
+  OcclusionQueries::UseResult result = g_queries.Find(use.use, &samples);
+  double waited_ms = -1.0;
+  const double wait_ms = REXCVAR_GET(native_x_renderer_query_wait_ms);
+  if (result == OcclusionQueries::UseResult::kPending && wait_ms > 0) {
+    const auto start = std::chrono::steady_clock::now();
+    const auto deadline = start + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                                      std::chrono::duration<double, std::milli>(wait_ms));
+    if (g_queue.threaded()) {
+      result = g_queries.WaitFor(use.use, deadline, &samples, [] { g_queue.Wake(); });
+    } else {
+      CollectQueryUse(use.use, deadline);
+      result = g_queries.Find(use.use, &samples);
+    }
+    waited_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+  }
+  constexpr uint32_t kSOk = 0, kSFalse = 1;
+  if (result != OcclusionQueries::UseResult::kArrived) {
+    ctx.r3.u64 = kSFalse;
+    g_queries.CountAnswer(&OcclusionQueries::Stats::use_not_ready, waited_ms);
+    return;
+  }
+  if (t_get_data.data && t_get_data.size >= 8) {
+    *reinterpret_cast<uint64_t*>(base + t_get_data.data) = rex::byte_swap(samples);
+  } else if (t_get_data.data && t_get_data.size >= 4) {
+    *reinterpret_cast<uint32_t*>(base + t_get_data.data) =
+        rex::byte_swap(uint32_t(std::min<uint64_t>(samples, UINT32_MAX)));
+  }
+  ctx.r3.u64 = kSOk;
+  g_queries.CountAnswer(waited_ms < 0 ? &OcclusionQueries::Stats::use_at_once : &OcclusionQueries::Stats::use_after_wait,
+                        waited_ms);
+}
+
 void OnTextureLock(PPCContext& ctx, const uint8_t* base) {
   if (!REXCVAR_GET(native_x_renderer_read_back_locks)) return;
   // TextureLock(texture, 0, slice, level, flags): resolves write the base level.
@@ -3475,6 +3600,7 @@ void OnTextureLock(PPCContext& ctx, const uint8_t* base) {
 
 void OnFrameEnd(uint32_t frame) {
   if (!g_device) return;
+  g_game_frame = frame;  // D192: the uses ended before this are in presented frames
   Capture capture(Command::Type::kFrameEnd);
   capture.command.frame = frame;
   capture.command.captured = g_captured;
@@ -3921,6 +4047,13 @@ void ExecuteFrameEnd(const Command& c) {
                   "answered to the command processor, {} before any result",
                   frame, q.begun, q.most_in_a_frame, q.over_budget, q.ended, q.arrived, q.max_samples.size(),
                   max.empty() ? " none" : max, q.max_samples.size() > 8 ? " ..." : "", q.answered, q.unanswered);
+      if (g_queries_per_use) {
+        REXLOG_INFO("[native_x_renderer] renderer: frame {}: Query GetData per use (D192): {} with its count at once, "
+                    "{} after waiting, {} not ready, {} left to the command processor (a frame not presented); {} "
+                    "waits, {:.2f} ms in all, {:.2f} ms the longest",
+                    frame, q.use_at_once, q.use_after_wait, q.use_not_ready, q.use_left, q.waits, q.wait_ms,
+                    q.max_wait_ms);
+      }
     }
     Device::FenceState fences = g_device->GetFenceState();
     REXLOG_INFO("[native_x_renderer] renderer: frame {}: frames presented {}, completed {}; DiligentCore queue fence "
