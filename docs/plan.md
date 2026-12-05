@@ -802,6 +802,10 @@ Work left for after the planned phases.
       `native_x_renderer_ao_denoise_blur`, `native_x_renderer_ao_noise_moves`, for a game without a temporal upscaler
       (Rock Band 2: 4 passes, blur 0.5, the noise moving above 60 FPS; the grain gone in a song). Defaults as before.
       Left: a wider spatial kernel (5x5, 7x7) or temporal accumulation for still frames.
+- [x] A query's count not rounded to 0 (D194, 2026-12-04): a count not 0 on the host is at least 1 at the game's
+      resolution. At render scales from about 1.42 to 2 (1920x1080: 1.5) a one-pixel test could cover a single host
+      pixel, 1 / 2.25 rounded to 0: The Beatles: Rock Band's flares "hidden" in plain view, blinking (2,410 toggles in
+      seven windows at 1.5, 150 with D194, 160 at 1.25).
 - [x] Occlusion queries submitted at their end (D193, 2026-12-04): with D192, each query's end flushes the frame's
       commands so far, so a slower GPU has measured it when the game asks a frame later (a tester's Radeon RX 570:
       8-29 % "not ready" with D192 alone; the RTX 4070 Ti at 4x render scale: 0 with D193, was up to 84 %).

@@ -130,6 +130,9 @@ void OcclusionQueries::Collect() {
     uint64_t samples = front.sample_scale != 1.0
                            ? uint64_t(std::llround(double(data.NumSamples) / front.sample_scale))
                            : data.NumSamples;
+    // D194: a query that saw something on the host saw something at the game's resolution too. A one-pixel test at a
+    // render scale such as 1.5 covers a single host pixel at some positions (1 / 2.25 rounds to 0): "hidden".
+    if (!samples && data.NumSamples) samples = 1;
     {
       std::lock_guard<std::mutex> lock(mutex_);
       latest_[front.address] = samples;

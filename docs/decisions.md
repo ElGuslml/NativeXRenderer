@@ -6894,3 +6894,31 @@ by more than the wait's limit: "not ready" then, as before.
 
 **Revisit if:** the renderer's work grows with the submissions (then one submission per run of queries, at the first
 draw after them); a tester's log still counts "not ready" with a frame interval at the target.
+
+## D194 — A query's count is not rounded to 0 at the game's resolution (2026-12-04, Gustavo)
+
+**Decision:** an occlusion query's host count is divided by the render scale's area (D32, D37) and rounded; a count
+that was not 0 on the host is now at least 1 (`OcclusionQueries::Collect`). A query that saw something still says
+so to the game, whatever the scale. No cvar: it changes only counts that rounded to 0.
+
+**Why:** with D193 the tester's Radeon RX 570 answered every flare query in time (0 "not ready" in every window of
+release 0.0.2), and the glows still blinked. The tester plays at 1920x1080, render scale 1.5. The Beatles: Rock
+Band's flare tests a one-pixel point at the light (its "visible" flag is count != 0) and a rectangle (how much
+glow). On the host the point is 1.5 x 1.5 pixels; whether that square covers one or two pixel centers on each axis
+depends on where it falls, so it covers 1, 2 or 4 host pixels. One pixel is 1 / 2.25 = 0.44, rounded to 0: "hidden",
+for a light in plain view, flipping as the camera moves. The same at any scale from about 1.42 (1 / s^2 < 0.5) to 2;
+1.25 (1600x900) gives 0.64, rounded to 1, and 2.0 or more covers at least four pixels. 1920x1080 is in that range.
+
+**Results** (I Want To Hold Your Hand, autoplay, 60 FPS, RTX 4070 Ti; a temporary probe, not kept: per frame the
+answers in order, a point test's "toggle" when it goes between 0 and not 0 from one frame to the next):
+- Scale 1.25 (1600x900, `tbrb_075`): 0-65 toggles a 300-frame window (160 in seven windows), 16 % of the point
+  tests 0.
+- Scale 1.5 (1920x1080, `tbrb_076`), before: 79-1,132 toggles a window (2,410 in seven), 39 % 0; in one frame,
+  lights with their whole rectangle in view (16,040 and 16,384 of it) had their point at 0.
+- Scale 1.5 with D194 (`tbrb_077`): 0-73 toggles a window (150 in six), 15 % 0, as at 1.25.
+
+**Limits:** at a high scale a sliver of a test seen on the host (one of many host pixels) is now "seen" where the
+console's one sample may not have been; the count is then 1, the smallest the game can get.
+
+**Revisit if:** a game reads small counts as an amount (not just 0 or not 0) and the 1 shows; a test still flips at
+a scale this does not cover.
