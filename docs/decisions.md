@@ -6852,3 +6852,45 @@ of its counts.
 **Revisit if:** the log counts "not ready" answers (the GPU more than 4 ms behind: the game keeps a flare's last
 result); another game reads its queries a frame later from objects it reuses (its profile turns this on); footage of
 the console shows the glows' size.
+
+## D193 — With D192, each occlusion query's end submits the frame's commands so far (2026-12-04, Gustavo)
+
+**Decision:** with D192's answers per use, the end of each query use (`ExecuteQuery`, `flags & 1`, a use number)
+ends the query and then flushes the immediate context (`IDeviceContext::Flush`): the frame's commands up to there go
+to the GPU, which measures the query while the game goes on with the frame. DiligentCore's Flush leaves the next
+command buffer without bindings, so the draw path is told (`DrawPath::TargetsChanged`, as D171's mid-frame readback
+does) and the next draw binds its targets, viewport and resources again. `CollectQueryUse` no longer waits for the
+presented frames to finish (`Device::WaitForFrame`) when the use was submitted: it collects until the use's count comes
+or the wait's limit (`native_x_renderer_query_wait_ms`) passes. `native_x_renderer_query_submit` (true) turns it off:
+the frame's commands then go at its Present, as before. The log says it at the start ("each query's end submits the
+commands so far (D193)") and counts the submissions in D192's stats line ("... submissions at query ends (D193)").
+
+**Why:** D192 was released to testers (The Beatles: Rock Band 0.0.1). A tester on a Radeon RX 570 (1920x1080, render
+scale 1.5, 60 FPS) still saw the flares blink. The tester's log: in the windows with flares 56 of 192 answers "not
+ready" (29 %), 70 of 828 (8 %), 322 of 2,710 (12 %), waits up to 5.00 ms; the frame interval 16.67 ms and the renderer
+not waiting for the GPU at all. The GPU had time for the frame; the queries were late. The renderer submits a frame's
+commands at its Present, so the GPU starts measuring frame N-1's queries only when N-1 is presented, and finishes them
+after the frame's other work; the game asks for them part way through frame N, after its own 3D scene. On the RTX
+4070 Ti that is about 1 ms; on a slower GPU it passes D192's 4 ms, and "not ready" keeps a flare's previous result,
+which blinks.
+
+**Results** (The Beatles: Rock Band, the RTX 4070 Ti made as slow as a smaller GPU: render scale 4, 5120x2880, ambient
+occlusion ultra at full resolution, 60 FPS; the GPU 8.5-8.8 ms a frame):
+- D193 off (`tbrb_070`): 389 of 724, 939 of 1,120, 506 of 822 and 321 of 990 answers "not ready" in the windows with
+  flares, the game's thread waiting up to 7.14 ms at a time (1.6-4.2 s a window).
+- D193 on, the same route (`tbrb_071`): 1 "not ready" of 688 in the first window with flares, then 0 in every window
+  (one wait of 0.09 ms in all).
+- D193 on, I Want To Hold Your Hand (`tbrb_072`): 0 "not ready" and 0 waits in every window; up to 7,814 submissions
+  in a window (13 a frame); frame interval 16.67 ms, at most 17.6-18.2 ms; the renderer's work 1.28-1.64 ms a frame
+  (1.30-1.62 ms without D193). The balcony's glows even from shot to shot.
+- 160 FPS without the added load, windowed (`tbrb_073`): 3-26 submissions a frame where the flares are. That run had
+  frames of 18-22 ms throughout, also in the menus and in the song's windows without queries (Gustavo: the window's own
+  stutters, not this change); in the windows with flares 1-23 % "not ready". Not compared with D193 off in the same
+  conditions; D192 alone at 160 FPS without those stutters (`tbrb_059`) had 0.
+
+**Limits:** one submission per query end (TBRB's venues: up to 26 a frame), each a queue submit with its fence; the
+draws after a submission bind their state again. A GPU that cannot finish a frame in the frame's time is still behind
+by more than the wait's limit: "not ready" then, as before.
+
+**Revisit if:** the renderer's work grows with the submissions (then one submission per run of queries, at the first
+draw after them); a tester's log still counts "not ready" with a frame interval at the target.

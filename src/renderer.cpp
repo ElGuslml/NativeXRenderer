@@ -128,6 +128,11 @@ REXCVAR_DEFINE_BOOL(native_x_renderer_queries_per_use, true, "NativeXRenderer",
 REXCVAR_DEFINE_DOUBLE(native_x_renderer_query_wait_ms, 4.0, "NativeXRenderer",
                       "D192: how long Query GetData waits for the GPU when a use's count has not arrived; then it "
                       "answers \"not ready\", as the console's GPU does when it has not finished the query");
+REXCVAR_DEFINE_BOOL(native_x_renderer_query_submit, true, "NativeXRenderer",
+                    "D193: with D192's answers per use, each occlusion query's end submits the frame's commands so far "
+                    "to the GPU, which then measures the query while the game goes on with the frame; false: the "
+                    "frame's commands go at its Present, and a slower GPU may not have measured a query when the game "
+                    "asks a frame later");
 REXCVAR_DEFINE_BOOL(native_x_renderer_skip_steady_passes, true, "NativeXRenderer",
                     "A pass the game draws frame after frame does not wait for its pipelines as other offscreen draws "
                     "do: skipped until they are ready, it mends itself, and a slow pipeline does not stop the game "
@@ -344,6 +349,9 @@ bool g_queries_on = false;
 // D192: Query GetData answers each use with its own count. On the game's D3D thread: each guest query object's last
 // use (from 1) and the frame it was ended in; the frames ended so far; GetData's arguments, from its entry.
 bool g_queries_per_use = false;
+// D193: each query's end submits the commands so far (with g_queries_per_use); the submissions since the stats line.
+bool g_queries_submitted = false;
+uint32_t g_query_submits = 0;
 struct QueryUse {
   uint64_t use = 0;
   uint32_t frame = 0;
@@ -2078,7 +2086,17 @@ void ExecuteQuery(const Command& c) {
     // A synchronization point of the record queue: whether a query is open is read by prepare (UpscaleScene).
     g_device->queue().Sync([](IDeviceContext* context) { g_queries.Begin(context); });
   } else if (flags & 1) {
-    g_device->queue().Sync([&c](IDeviceContext* context) { g_queries.End(context, c.address, c.query_use); });
+    // D193: a use the game asks for a frame later is submitted now, so that the GPU measures it while the game goes on
+    // with this frame. DiligentCore resets the command buffer's bindings: the next draw binds its own again.
+    const bool submit = c.query_use && g_queries_submitted;
+    g_device->queue().Sync([&c, submit](IDeviceContext* context) {
+      g_queries.End(context, c.address, c.query_use);
+      if (submit) context->Flush();
+    });
+    if (submit) {
+      ++g_query_submits;
+      if (g_draw) g_draw->TargetsChanged();
+    }
   }
 }
 
@@ -2091,9 +2109,10 @@ void CollectQueryUse(uint64_t use, std::chrono::steady_clock::time_point deadlin
     g_queries.Collect();
     if (g_queries.Find(use, &samples) != OcclusionQueries::UseResult::kPending) return;
     if (std::chrono::steady_clock::now() >= deadline) return;
-    // A Present the record thread has not run yet (D154) counts once it has: until then, the frames before it.
+    // A Present the record thread has not run yet (D154) counts once it has: until then, the frames before it. With
+    // D193 the use's commands were submitted at its end, before the frame's: its count is looked for until it comes.
     const uint64_t presented = g_device->frames_presented();
-    if (g_device->frames_completed() < presented) {
+    if (!g_queries_submitted && g_device->frames_completed() < presented) {
       g_device->WaitForFrame(presented);
     } else {
       std::this_thread::yield();
@@ -3114,10 +3133,13 @@ bool Initialize(const Profile& profile, rex::system::IGraphicsSystem* graphics, 
   // D192: GetData answers each use with its own count, for a game that reads its queries a frame later and gives its
   // query objects to different things.
   g_queries_per_use = g_queries_on && profile.queries_answered_per_use && REXCVAR_GET(native_x_renderer_queries_per_use);
+  g_queries_submitted = g_queries_per_use && REXCVAR_GET(native_x_renderer_query_submit);
   if (g_queries_per_use) {
     REXLOG_INFO("[native_x_renderer] occlusion queries answered per use (D192): Query GetData gives each use its own "
-                "count, waiting up to {} ms for the GPU, else \"not ready\"",
-                REXCVAR_GET(native_x_renderer_query_wait_ms));
+                "count, waiting up to {} ms for the GPU, else \"not ready\"; {}",
+                REXCVAR_GET(native_x_renderer_query_wait_ms),
+                g_queries_submitted ? "each query's end submits the commands so far (D193)"
+                                    : "the frame's commands submitted at its Present");
   }
   // Samples are counted at the render scale and reported at the game's (D32, D37).
   g_queries.SetSampleScale(double(g_scale.x) * double(g_scale.y));
@@ -4050,9 +4072,9 @@ void ExecuteFrameEnd(const Command& c) {
       if (g_queries_per_use) {
         REXLOG_INFO("[native_x_renderer] renderer: frame {}: Query GetData per use (D192): {} with its count at once, "
                     "{} after waiting, {} not ready, {} left to the command processor (a frame not presented); {} "
-                    "waits, {:.2f} ms in all, {:.2f} ms the longest",
+                    "waits, {:.2f} ms in all, {:.2f} ms the longest; {} submissions at query ends (D193)",
                     frame, q.use_at_once, q.use_after_wait, q.use_not_ready, q.use_left, q.waits, q.wait_ms,
-                    q.max_wait_ms);
+                    q.max_wait_ms, std::exchange(g_query_submits, 0u));
       }
     }
     Device::FenceState fences = g_device->GetFenceState();
