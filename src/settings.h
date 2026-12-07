@@ -39,6 +39,13 @@ class Settings final : public rex::SettingOwner {
                       "mode there, and the display queue drain (D172) not acting. Such a window is on a display plane "
                       "or, with something animating the desktop behind it, composed by Windows, where FIFO held "
                       "frames back. Borderless and full screen keep FIFO");
+  // nvidia_profile.cpp
+  REX_SETTING(std::string, nvidia_present_method, "",
+              "NVIDIA's \"Vulkan/OpenGL present method\" for this executable, written into the driver's profile "
+                      "before the device is made (D197): \"native\" (prefer native: overlays name Vulkan from the "
+                      "start), \"dxgi\" (prefer layered on DXGI swapchain), \"auto\" (the driver's choice: DXGI "
+                      "until the window loses the display, native afterwards); empty leaves the driver's profiles "
+                      "alone");
   // device.cpp
   REX_SETTING(bool, dynamic_rendering, true,
               "Draw with Vulkan's dynamic rendering (VK_KHR_dynamic_rendering, core in 1.3) where the device has "
@@ -411,6 +418,7 @@ inline constexpr struct {
     {"native_x_renderer", "native_x_renderer.enabled"},
     {"native_x_renderer_present_mode", "native_x_renderer.present_mode"},
     {"native_x_renderer_window_present_mode", "native_x_renderer.window_present_mode"},
+    {"native_x_renderer_nvidia_present_method", "native_x_renderer.nvidia_present_method"},
     {"native_x_renderer_dynamic_rendering", "native_x_renderer.dynamic_rendering"},
     {"native_x_renderer_pipeline_library", "native_x_renderer.pipeline_library"},
     {"native_x_renderer_draw_log", "native_x_renderer.draw_log"},

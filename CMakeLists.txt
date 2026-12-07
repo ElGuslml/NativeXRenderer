@@ -136,6 +136,7 @@ add_library(native_x_renderer STATIC
     src/tools.cpp
     src/draw.cpp
     src/machine.cpp
+    src/nvidia_profile.cpp
     src/settings.cpp
     src/hotkeys.cpp
     src/driver.cpp

@@ -813,6 +813,9 @@ Work left for after the planned phases.
 - [x] The title's end lets go of the guest's memory (D196, 2026-12-07): with D195 every normal close of the game
       hung in the SDK's unload, which waits for the draw path's write listeners; the driver's DetachTitle stops
       the renderer's thread and destroys the draw path first. The Beatles: Rock Band closes in 0.3-2.6 s.
+- [x] NVIDIA's present method (D197, 2026-12-07): `native_x_renderer.nvidia_present_method` written into the
+      driver's profile of the executable before the device is made; "native" keeps the swap chain off
+      NVIDIA's DXGI layering, which overlays named D3D12 until the first Alt+Tab. Same frame pacing.
 - [x] Occlusion queries submitted at their end (D193, 2026-12-04): with D192, each query's end flushes the frame's
       commands so far, so a slower GPU has measured it when the game asks a frame later (a tester's Radeon RX 570:
       8-29 % "not ready" with D192 alone; the RTX 4070 Ti at 4x render scale: 0 with D193, was up to 84 %).

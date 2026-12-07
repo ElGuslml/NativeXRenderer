@@ -6991,3 +6991,29 @@ in 0.3 s, each with exit code 0, no crash.
 
 **Revisit if:** a title is launched again in the same process (the app's "Restart" after a title exit): `AttachTitle`
 would start a second renderer on the same window.
+
+## D197 — NVIDIA's present method for the game's executable, written by the renderer (2026-12-07, Gustavo)
+
+**Decision:** `native_x_renderer.nvidia_present_method` ("native", "dxgi", "auto"; empty, the library's default, leaves
+the driver alone) is written into NVIDIA's driver profile of the running executable ("Vulkan/OpenGL present method",
+NVAPI DRS setting 0x20D690F8) before the Vulkan instance is made (`src/nvidia_profile.cpp`, from `Device::Create`): the
+profile that holds the executable, or a new one named after it ("<exe> (NativeXRenderer)"); written and saved only when
+the value differs, so a second start only reads it. A game sets its own (The Beatles: Rock Band: "native").
+
+**Why:** with the driver's "Auto", NVIDIA presents a Vulkan swap chain through a DXGI swap chain while the window may go
+to the display without the compositor, and natively once it loses that (Alt+Tab, a window over it), for the rest of the
+run (RTSS's shared memory read every 200 ms: D3D12 at the start, Vulkan after the first Alt+Tab, still Vulkan 12 s
+after coming back, in a 1280x720 window and borderless at 3440x1440; no swap chain recreated). Overlays name the API of
+the present they hooked, so players saw D3D12 and then Vulkan for the same renderer (Gustavo: "Puede prestarse a
+confusiones ... si al hacer alt tab no regresa a DXGI entonces que caso tiene?"). The frame pacing was the same both
+ways: borderless at 3440x1440 with FIFO, the title, in front: DXGI 99th percentile 7.11-7.21 ms and 1 % low 138.7-141.0
+FPS, native 7.10-7.24 ms and 137.0-140.8 FPS. Present-to-display latency not measured (no PresentMon on that PC).
+
+**How:** NVAPI through `nvapi_QueryInterface` and the function IDs of NVIDIA's public NVAPI SDK (`nvapi_interface.h`),
+the DRS structures at version 1 (`NVDRS_SETTING_V1`, `NVDRS_PROFILE_V1`, `NVDRS_APPLICATION_V1`). Saving needs no
+administrator. Without NVIDIA's driver (no `nvapi64.dll`, or its initialization failing) nothing happens. Checked: the
+profile deleted, a start in borderless: "set to prefer native (was not set)", RTSS's Vulkan from the first frame of
+that same run and after two Alt+Tabs; the next start only reads it.
+
+**Revisit if:** a measurement shows DXGI's layered present doing better for a game (latency, VRR); a player wants the
+driver's own choice (the game's setting empty leaves the last value written: "auto" writes the driver's).

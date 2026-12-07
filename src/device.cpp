@@ -4,6 +4,7 @@
 #include "settings.h"
 
 #include "machine.h"
+#include "nvidia_profile.h"
 #include "queries.h"
 
 #include <rex/gpu/graphics_system.h>
@@ -301,6 +302,8 @@ std::array<uint32_t, 5> Device::PipelineLibraryStats() const {
 
 bool Device::Create(void* native_window, bool half_precision, uint32_t compile_threads) {
   window_ = native_window;
+  // D197: NVIDIA's present method for this executable, before the Vulkan instance loads the driver.
+  ApplyNvidiaPresentMethod(GetSettings().nvidia_present_method.Get());
   IEngineFactoryVk* factory = GetEngineFactoryVk();
   if (!factory) {
     REXLOG_ERROR("[native_x_renderer] no DiligentCore Vulkan factory");
