@@ -6922,3 +6922,50 @@ console's one sample may not have been; the count is then 1, the smallest the ga
 
 **Revisit if:** a game reads small counts as an amount (not just 0 or not 0) and the 1 shows; a test still flips at
 a scale this does not cover.
+
+## D195 — A Xenos graphics driver of its own on SDK 0.13 (2026-12-07, Gustavo)
+
+**Decision:** with the ReXGlue SDK 0.13 NativeXRenderer is a Xenos graphics driver of its own, `gpu.driver = native`,
+served by a module of the game's executable (`src/driver.cpp`), as the SDK's null driver is: a subclass of the
+SDK's `XenosGraphicsDriverBase` and of its `CommandProcessor`. No fallback to the Xenos path: if the renderer cannot
+start, the title's launch fails with a message, and the launcher offers the Xenos path (Gustavo's choice). D56's
+fallback at run time is gone.
+
+**Why:** SDK 0.13 removed the old SDK's hooks into its GPU plugin (`rex/system/interfaces/graphics.h`, the recomp
+branch's changes 26-29, 31, 33 and 88), made its command processor, shared memory, primitive processor, texture cache
+and shader translator private sources of a static `rexgpu-xenos-base`, and gives guest physical memory and its write
+watch only to a graphics driver (`AttachTitle`). A library beside the SDK's driver could no longer build its guest
+memory, primitives or textures. A driver of its own is the SDK's own extension model: no public interface of the
+SDK changes. The game's side (its profile and hooks) is unchanged.
+
+**How:**
+- The command processor runs the guest's packets for synchronization only (no host draws, copies or swaps; its
+  shaders cheap, as the null driver's) and answers what the renderer asked of the old `IGraphicsSystem`
+  (`src/gpu_hooks.h`, `GpuHooks`): the draws it executes (`IssueDraw`, for the observer), the occlusion queries
+  (`ExecutePacketType3_EVENT_WRITE_ZPD`, D32/D192), the signal gate and its submission tags (the SDK's
+  `OnGuestSignal` and `TagSubmission`, its feat/sdk-0.13 change for 31 and 88: D71, D142), the swaps it executes
+  (`IssueSwap`, D86) and the display gamma ramp (`OnGammaRamp*ValueWritten`, D36).
+- The driver keeps the window's handle (`SetSurface`; no SDK presenter), and at `AttachTitle` takes the guest's
+  memory (`internal::Guest()`: the memory, its write watch, its 512 MB through `GetWritablePhysicalSpan`, the driver's
+  `gpu.xenos` settings) and starts the trace, the observer and the renderer, which presents through its own swap chain.
+- The SDK's ImGui overlays (the quit prompt, dialogs, achievements) reach the driver's `RenderOverlays` on the SDK's
+  present thread; `Overlay::Record` turns them into its drawer's calls through the SDK's `ImGuiOverlay` and the renderer
+  draws the latest record over its next frame (D75's record, fed another way).
+- The settings: the 77 cvars are `native_x_renderer.*` settings of one owner (`src/settings.h`), their old flat names
+  aliases; `native_x_renderer.enabled` (the old `native_x_renderer`) makes the game choose `gpu.driver = native`. The
+  SDK's settings the renderer read are the driver's (`gpu.xenos.occlusion_query_enable`, `gpu.anisotropic_override`,
+  `gpu.adapter`). The trace's and the observer's keys (F9, F10) come from the window's key events.
+- The SDK's sources: `rexgpu-xenos-base` linked (`REX_GPU_XENOS_STATIC`), the SPIR-V translator compiled here
+  (`native_x_renderer_sdk`); `src/sdk.h` names SDK 0.13's types as the sources expected (`rg::`, the registers' old
+  constants). The SDK branch adds what the renderer needs inside its private code: `RequestRanges` without the lock
+  (change 84), `SkipNextIndexRequest` (116), the translator's dynamic resolution scale (73), the texture cache's resolve
+  hook (140).
+- The tool modes (D129: preparing the pipelines, the pipeline list) run from the game's app: with one asked for, its
+  `GetRequirements` asks for no window, sound, controller or GPU, and its `OnInit` runs it.
+
+**Results** (The Beatles: Rock Band, RTX 4070 Ti, 1280x720 window, 160 FPS): the title, the attract mode and a song
+(autoplay, Sgt. Pepper's venue) drawn by NativeXRenderer at 153-159 FPS; the quit prompt drawn over its frame; no
+error in the log.
+
+**Revisit if:** the SDK exposes a public way to extend a Xenos driver; a game needs the Xenos path when the renderer
+cannot start (the fallback would be a second driver chosen by the app).

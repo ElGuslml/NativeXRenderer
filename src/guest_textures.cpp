@@ -1,19 +1,22 @@
 // NativeXRenderer - see guest_textures.h.
 
 #include "guest_textures.h"
+#include "sdk.h"
+#include "settings.h"
 
 #include "guest_memory.h"
+#include "internal.h"
 #include "spirv_patch.h"
 #include "targets.h"
 
-#include <rex/graphics/pipeline/texture/info.h>
-#include <rex/graphics/pipeline/texture/util.h>
+#include <rex/xenos/texture.h>
+#include <rex/xenos/texture.h>
 #include <rex/hash.h>
-#include <rex/logging.h>
+#include <rex/logging/log_category.h>
 #include <rex/math.h>
 
-#include <rex/cvar.h>
-#include <rex/filesystem.h>
+#include <rex/platform/file.h>
+#include <rex/string/text.h>
 
 #include <algorithm>
 #include <filesystem>
@@ -25,11 +28,12 @@
 #include <string>
 #include <vector>
 
+#define XXH_STATIC_LINKING_ONLY
+#include <xxhash.h>
+
 #include "GraphicsAccessories.hpp"
 #include "Shader.h"
 
-REXCVAR_DECLARE(bool, native_x_renderer_texture_log);   // texture_replacements.cpp (D176)
-REXCVAR_DECLARE(bool, native_x_renderer_texture_dump);  // texture_replacements.cpp (D176)
 
 namespace native_x_renderer {
 
@@ -60,9 +64,7 @@ namespace load_shaders {
 }  // namespace load_shaders
 
 using namespace Diligent;
-namespace rg = rex::graphics;
-namespace xenos = rex::graphics::xenos;
-namespace texture_util = rex::graphics::texture_util;
+namespace texture_util = rg::texture_util;
 
 namespace {
 
@@ -86,7 +88,7 @@ void DumpTexture(const DumpedKey& key, const texture_util::TextureGuestLayout& l
   if (!four_cc && format != xenos::TextureFormat::k_8_8_8_8) return;
   if (key.dimension != xenos::DataDimension::k2DOrStacked || key.depth != 1) return;
   const rg::FormatInfo* info = rg::FormatInfo::Get(format);
-  const uint32_t bpb = info->bytes_per_block();
+  const uint32_t bpb = info->GetBytesPerBlock();
   const uint32_t bpb_log2 = bpb == 16 ? 4 : bpb == 8 ? 3 : 2;
   const uint32_t blocks_x = (key.width + info->block_width - 1) / info->block_width;
   const uint32_t blocks_y = (key.height + info->block_height - 1) / info->block_height;
@@ -142,11 +144,11 @@ void DumpTexture(const DumpedKey& key, const texture_util::TextureGuestLayout& l
     header[25] = 0xFF000000;
   }
   header[26] = 0x1000;  // DDSCAPS_TEXTURE
-  std::filesystem::path folder = rex::filesystem::GetExecutableFolder() / "texture_dump";
+  std::filesystem::path folder = rex::platform::GetExecutableFolder() / "texture_dump";
   std::error_code error;
   std::filesystem::create_directories(folder, error);
   const std::filesystem::path path =
-      folder / fmt::format("{:016X} {} {}x{}.dds", hash, info->name, key.width, key.height);
+      folder / std::format("{:016X} {} {}x{}.dds", hash, info->name, key.width, key.height);
   std::ofstream file(path, std::ios::binary);
   file.write("DDS ", 4);
   file.write(reinterpret_cast<const char*>(header), sizeof(header));
@@ -157,10 +159,10 @@ void DumpTexture(const DumpedKey& key, const texture_util::TextureGuestLayout& l
 
 namespace {
 
-using rex::graphics::xenos::XE_GPU_TEXTURE_SWIZZLE_RGBA;
-using rex::graphics::xenos::XE_GPU_TEXTURE_SWIZZLE_RGBB;
-using rex::graphics::xenos::XE_GPU_TEXTURE_SWIZZLE_RGGG;
-using rex::graphics::xenos::XE_GPU_TEXTURE_SWIZZLE_RRRR;
+using rex::xenos::REXGPU_SWIZZLE_RGBA;
+using rex::xenos::REXGPU_SWIZZLE_RGBB;
+using rex::xenos::REXGPU_SWIZZLE_RGGG;
+using rex::xenos::REXGPU_SWIZZLE_RRRR;
 
 // Swaps red and blue in a host format swizzle: for formats whose DiligentCore Vulkan format stores them in
 // the opposite order to the DXGI format the load shader writes (RGB10A2_UNORM is A2R10G10B10 there).
@@ -204,77 +206,77 @@ const std::vector<spirv::ResourceName> kLoadShaderNames = {
 // Block-compressed formats fall back to decompression when their size is not a multiple of the block, or
 // when the device has no BC formats (GetHostFormat).
 const GuestTextures::HostFormat GuestTextures::kHostFormats[64] = {
-    {TEX_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, XE_GPU_TEXTURE_SWIZZLE_RRRR},  // k_1_REVERSE
-    {TEX_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, XE_GPU_TEXTURE_SWIZZLE_RRRR},  // k_1
-    {TEX_FORMAT_R8_UNORM, kLoadShaderIndex8bpb, false, XE_GPU_TEXTURE_SWIZZLE_RRRR, TEX_FORMAT_R8_SNORM},  // k_8
-    {TEX_FORMAT_B5G5R5A1_UNORM, kLoadShaderIndexR5G5B5A1ToB5G5R5A1, false, XE_GPU_TEXTURE_SWIZZLE_RGBA},  // k_1_5_5_5
-    {TEX_FORMAT_RGBA8_UNORM, kLoadShaderIndexR5G6B5ToRGBA8, false, XE_GPU_TEXTURE_SWIZZLE_RGBB},  // k_5_6_5
+    {TEX_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, REXGPU_SWIZZLE_RRRR},  // k_1_REVERSE
+    {TEX_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, REXGPU_SWIZZLE_RRRR},  // k_1
+    {TEX_FORMAT_R8_UNORM, kLoadShaderIndex8bpb, false, REXGPU_SWIZZLE_RRRR, TEX_FORMAT_R8_SNORM},  // k_8
+    {TEX_FORMAT_B5G5R5A1_UNORM, kLoadShaderIndexR5G5B5A1ToB5G5R5A1, false, REXGPU_SWIZZLE_RGBA},  // k_1_5_5_5
+    {TEX_FORMAT_RGBA8_UNORM, kLoadShaderIndexR5G6B5ToRGBA8, false, REXGPU_SWIZZLE_RGBB},  // k_5_6_5
     // k_6_5_5: green bits in blue, blue in green (DXGI B5G6R5 is Vulkan R5G6B5; DiligentCore's B5G6R5 is
     // Vulkan B5G6R5): red and blue swapped on top.
     {TEX_FORMAT_B5G6R5_UNORM, kLoadShaderIndexR5G5B6ToB5G6R5WithRBGASwizzle, false,
-     SwapRedBlue(XE_GPU_MAKE_TEXTURE_SWIZZLE(R, B, G, G))},
-    {TEX_FORMAT_RGBA8_UNORM, kLoadShaderIndex32bpb, false, XE_GPU_TEXTURE_SWIZZLE_RGBA,
+     SwapRedBlue(REXGPU_SWIZZLE(R, B, G, G))},
+    {TEX_FORMAT_RGBA8_UNORM, kLoadShaderIndex32bpb, false, REXGPU_SWIZZLE_RGBA,
      TEX_FORMAT_RGBA8_SNORM},  // k_8_8_8_8
-    {TEX_FORMAT_RGB10A2_UNORM, kLoadShaderIndex32bpb, false, SwapRedBlue(XE_GPU_TEXTURE_SWIZZLE_RGBA)},  // k_2_10_10_10
-    {TEX_FORMAT_R8_UNORM, kLoadShaderIndex8bpb, false, XE_GPU_TEXTURE_SWIZZLE_RRRR, TEX_FORMAT_R8_SNORM},  // k_8_A
-    {TEX_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, XE_GPU_TEXTURE_SWIZZLE_RRRR},  // k_8_B
-    {TEX_FORMAT_RG8_UNORM, kLoadShaderIndex16bpb, false, XE_GPU_TEXTURE_SWIZZLE_RGGG, TEX_FORMAT_RG8_SNORM},  // k_8_8
-    {TEX_FORMAT_RGBA8_UNORM, kLoadShaderIndexGBGR8ToRGB8, false, XE_GPU_TEXTURE_SWIZZLE_RGBB},  // k_Cr_Y1_Cb_Y0_REP
-    {TEX_FORMAT_RGBA8_UNORM, kLoadShaderIndexBGRG8ToRGB8, false, XE_GPU_TEXTURE_SWIZZLE_RGBB},  // k_Y1_Cr_Y0_Cb_REP
-    {TEX_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, XE_GPU_TEXTURE_SWIZZLE_RGGG},  // k_16_16_EDRAM
-    {TEX_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, XE_GPU_TEXTURE_SWIZZLE_RGBA},  // k_8_8_8_8_A
-    {TEX_FORMAT_RGBA8_UNORM, kLoadShaderIndexRGBA4ToRGBA8, false, XE_GPU_TEXTURE_SWIZZLE_RGBA},  // k_4_4_4_4
-    {TEX_FORMAT_RGBA16_UNORM, kLoadShaderIndexR11G11B10ToRGBA16, false, XE_GPU_TEXTURE_SWIZZLE_RGBB},  // k_10_11_11
-    {TEX_FORMAT_RGBA16_UNORM, kLoadShaderIndexR10G11B11ToRGBA16, false, XE_GPU_TEXTURE_SWIZZLE_RGBB},  // k_11_11_10
-    {TEX_FORMAT_BC1_UNORM, kLoadShaderIndex64bpb, true, XE_GPU_TEXTURE_SWIZZLE_RGBA},  // k_DXT1
-    {TEX_FORMAT_BC2_UNORM, kLoadShaderIndex128bpb, true, XE_GPU_TEXTURE_SWIZZLE_RGBA},  // k_DXT2_3
-    {TEX_FORMAT_BC3_UNORM, kLoadShaderIndex128bpb, true, XE_GPU_TEXTURE_SWIZZLE_RGBA},  // k_DXT4_5
-    {TEX_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, XE_GPU_TEXTURE_SWIZZLE_RGBA},  // k_16_16_16_16_EDRAM
-    {TEX_FORMAT_R32_FLOAT, kLoadShaderIndexDepthUnorm, false, XE_GPU_TEXTURE_SWIZZLE_RRRR},  // k_24_8
-    {TEX_FORMAT_R32_FLOAT, kLoadShaderIndexDepthFloat, false, XE_GPU_TEXTURE_SWIZZLE_RRRR},  // k_24_8_FLOAT
-    {TEX_FORMAT_R16_UNORM, kLoadShaderIndex16bpb, false, XE_GPU_TEXTURE_SWIZZLE_RRRR, TEX_FORMAT_R16_SNORM},  // k_16
-    {TEX_FORMAT_RG16_UNORM, kLoadShaderIndex32bpb, false, XE_GPU_TEXTURE_SWIZZLE_RGGG,
+    {TEX_FORMAT_RGB10A2_UNORM, kLoadShaderIndex32bpb, false, SwapRedBlue(REXGPU_SWIZZLE_RGBA)},  // k_2_10_10_10
+    {TEX_FORMAT_R8_UNORM, kLoadShaderIndex8bpb, false, REXGPU_SWIZZLE_RRRR, TEX_FORMAT_R8_SNORM},  // k_8_A
+    {TEX_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, REXGPU_SWIZZLE_RRRR},  // k_8_B
+    {TEX_FORMAT_RG8_UNORM, kLoadShaderIndex16bpb, false, REXGPU_SWIZZLE_RGGG, TEX_FORMAT_RG8_SNORM},  // k_8_8
+    {TEX_FORMAT_RGBA8_UNORM, kLoadShaderIndexGBGR8ToRGB8, false, REXGPU_SWIZZLE_RGBB},  // k_Cr_Y1_Cb_Y0_REP
+    {TEX_FORMAT_RGBA8_UNORM, kLoadShaderIndexBGRG8ToRGB8, false, REXGPU_SWIZZLE_RGBB},  // k_Y1_Cr_Y0_Cb_REP
+    {TEX_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, REXGPU_SWIZZLE_RGGG},  // k_16_16_EDRAM
+    {TEX_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, REXGPU_SWIZZLE_RGBA},  // k_8_8_8_8_A
+    {TEX_FORMAT_RGBA8_UNORM, kLoadShaderIndexRGBA4ToRGBA8, false, REXGPU_SWIZZLE_RGBA},  // k_4_4_4_4
+    {TEX_FORMAT_RGBA16_UNORM, kLoadShaderIndexR11G11B10ToRGBA16, false, REXGPU_SWIZZLE_RGBB},  // k_10_11_11
+    {TEX_FORMAT_RGBA16_UNORM, kLoadShaderIndexR10G11B11ToRGBA16, false, REXGPU_SWIZZLE_RGBB},  // k_11_11_10
+    {TEX_FORMAT_BC1_UNORM, kLoadShaderIndex64bpb, true, REXGPU_SWIZZLE_RGBA},  // k_DXT1
+    {TEX_FORMAT_BC2_UNORM, kLoadShaderIndex128bpb, true, REXGPU_SWIZZLE_RGBA},  // k_DXT2_3
+    {TEX_FORMAT_BC3_UNORM, kLoadShaderIndex128bpb, true, REXGPU_SWIZZLE_RGBA},  // k_DXT4_5
+    {TEX_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, REXGPU_SWIZZLE_RGBA},  // k_16_16_16_16_EDRAM
+    {TEX_FORMAT_R32_FLOAT, kLoadShaderIndexDepthUnorm, false, REXGPU_SWIZZLE_RRRR},  // k_24_8
+    {TEX_FORMAT_R32_FLOAT, kLoadShaderIndexDepthFloat, false, REXGPU_SWIZZLE_RRRR},  // k_24_8_FLOAT
+    {TEX_FORMAT_R16_UNORM, kLoadShaderIndex16bpb, false, REXGPU_SWIZZLE_RRRR, TEX_FORMAT_R16_SNORM},  // k_16
+    {TEX_FORMAT_RG16_UNORM, kLoadShaderIndex32bpb, false, REXGPU_SWIZZLE_RGGG,
      TEX_FORMAT_RG16_SNORM},  // k_16_16
-    {TEX_FORMAT_RGBA16_UNORM, kLoadShaderIndex64bpb, false, XE_GPU_TEXTURE_SWIZZLE_RGBA,
+    {TEX_FORMAT_RGBA16_UNORM, kLoadShaderIndex64bpb, false, REXGPU_SWIZZLE_RGBA,
      TEX_FORMAT_RGBA16_SNORM},  // k_16_16_16_16
-    {TEX_FORMAT_R16_FLOAT, kLoadShaderIndex16bpb, false, XE_GPU_TEXTURE_SWIZZLE_RRRR},  // k_16_EXPAND
-    {TEX_FORMAT_RG16_FLOAT, kLoadShaderIndex32bpb, false, XE_GPU_TEXTURE_SWIZZLE_RGGG},  // k_16_16_EXPAND
-    {TEX_FORMAT_RGBA16_FLOAT, kLoadShaderIndex64bpb, false, XE_GPU_TEXTURE_SWIZZLE_RGBA},  // k_16_16_16_16_EXPAND
-    {TEX_FORMAT_R16_FLOAT, kLoadShaderIndex16bpb, false, XE_GPU_TEXTURE_SWIZZLE_RRRR},  // k_16_FLOAT
-    {TEX_FORMAT_RG16_FLOAT, kLoadShaderIndex32bpb, false, XE_GPU_TEXTURE_SWIZZLE_RGGG},  // k_16_16_FLOAT
-    {TEX_FORMAT_RGBA16_FLOAT, kLoadShaderIndex64bpb, false, XE_GPU_TEXTURE_SWIZZLE_RGBA},  // k_16_16_16_16_FLOAT
-    {TEX_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, XE_GPU_TEXTURE_SWIZZLE_RRRR},  // k_32
-    {TEX_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, XE_GPU_TEXTURE_SWIZZLE_RGGG},  // k_32_32
-    {TEX_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, XE_GPU_TEXTURE_SWIZZLE_RGBA},  // k_32_32_32_32
-    {TEX_FORMAT_R32_FLOAT, kLoadShaderIndex32bpb, false, XE_GPU_TEXTURE_SWIZZLE_RRRR},  // k_32_FLOAT
-    {TEX_FORMAT_RG32_FLOAT, kLoadShaderIndex64bpb, false, XE_GPU_TEXTURE_SWIZZLE_RGGG},  // k_32_32_FLOAT
-    {TEX_FORMAT_RGBA32_FLOAT, kLoadShaderIndex128bpb, false, XE_GPU_TEXTURE_SWIZZLE_RGBA},  // k_32_32_32_32_FLOAT
-    {TEX_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, XE_GPU_TEXTURE_SWIZZLE_RRRR},  // k_32_AS_8
-    {TEX_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, XE_GPU_TEXTURE_SWIZZLE_RGGG},  // k_32_AS_8_8
-    {TEX_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, XE_GPU_TEXTURE_SWIZZLE_RRRR},  // k_16_MPEG
-    {TEX_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, XE_GPU_TEXTURE_SWIZZLE_RGGG},  // k_16_16_MPEG
-    {TEX_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, XE_GPU_TEXTURE_SWIZZLE_RRRR},  // k_8_INTERLACED
-    {TEX_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, XE_GPU_TEXTURE_SWIZZLE_RRRR},  // k_32_AS_8_INTERLACED
-    {TEX_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, XE_GPU_TEXTURE_SWIZZLE_RGGG},  // k_32_AS_8_8_INTERLACED
-    {TEX_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, XE_GPU_TEXTURE_SWIZZLE_RRRR},  // k_16_INTERLACED
-    {TEX_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, XE_GPU_TEXTURE_SWIZZLE_RRRR},  // k_16_MPEG_INTERLACED
-    {TEX_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, XE_GPU_TEXTURE_SWIZZLE_RGGG},  // k_16_16_MPEG_INTERLACED
-    {TEX_FORMAT_BC5_UNORM, kLoadShaderIndex128bpb, true, XE_GPU_TEXTURE_SWIZZLE_RGGG},  // k_DXN
-    {TEX_FORMAT_RGBA8_UNORM, kLoadShaderIndex32bpb, false, XE_GPU_TEXTURE_SWIZZLE_RGBA,
+    {TEX_FORMAT_R16_FLOAT, kLoadShaderIndex16bpb, false, REXGPU_SWIZZLE_RRRR},  // k_16_EXPAND
+    {TEX_FORMAT_RG16_FLOAT, kLoadShaderIndex32bpb, false, REXGPU_SWIZZLE_RGGG},  // k_16_16_EXPAND
+    {TEX_FORMAT_RGBA16_FLOAT, kLoadShaderIndex64bpb, false, REXGPU_SWIZZLE_RGBA},  // k_16_16_16_16_EXPAND
+    {TEX_FORMAT_R16_FLOAT, kLoadShaderIndex16bpb, false, REXGPU_SWIZZLE_RRRR},  // k_16_FLOAT
+    {TEX_FORMAT_RG16_FLOAT, kLoadShaderIndex32bpb, false, REXGPU_SWIZZLE_RGGG},  // k_16_16_FLOAT
+    {TEX_FORMAT_RGBA16_FLOAT, kLoadShaderIndex64bpb, false, REXGPU_SWIZZLE_RGBA},  // k_16_16_16_16_FLOAT
+    {TEX_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, REXGPU_SWIZZLE_RRRR},  // k_32
+    {TEX_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, REXGPU_SWIZZLE_RGGG},  // k_32_32
+    {TEX_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, REXGPU_SWIZZLE_RGBA},  // k_32_32_32_32
+    {TEX_FORMAT_R32_FLOAT, kLoadShaderIndex32bpb, false, REXGPU_SWIZZLE_RRRR},  // k_32_FLOAT
+    {TEX_FORMAT_RG32_FLOAT, kLoadShaderIndex64bpb, false, REXGPU_SWIZZLE_RGGG},  // k_32_32_FLOAT
+    {TEX_FORMAT_RGBA32_FLOAT, kLoadShaderIndex128bpb, false, REXGPU_SWIZZLE_RGBA},  // k_32_32_32_32_FLOAT
+    {TEX_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, REXGPU_SWIZZLE_RRRR},  // k_32_AS_8
+    {TEX_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, REXGPU_SWIZZLE_RGGG},  // k_32_AS_8_8
+    {TEX_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, REXGPU_SWIZZLE_RRRR},  // k_16_MPEG
+    {TEX_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, REXGPU_SWIZZLE_RGGG},  // k_16_16_MPEG
+    {TEX_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, REXGPU_SWIZZLE_RRRR},  // k_8_INTERLACED
+    {TEX_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, REXGPU_SWIZZLE_RRRR},  // k_32_AS_8_INTERLACED
+    {TEX_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, REXGPU_SWIZZLE_RGGG},  // k_32_AS_8_8_INTERLACED
+    {TEX_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, REXGPU_SWIZZLE_RRRR},  // k_16_INTERLACED
+    {TEX_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, REXGPU_SWIZZLE_RRRR},  // k_16_MPEG_INTERLACED
+    {TEX_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, REXGPU_SWIZZLE_RGGG},  // k_16_16_MPEG_INTERLACED
+    {TEX_FORMAT_BC5_UNORM, kLoadShaderIndex128bpb, true, REXGPU_SWIZZLE_RGGG},  // k_DXN
+    {TEX_FORMAT_RGBA8_UNORM, kLoadShaderIndex32bpb, false, REXGPU_SWIZZLE_RGBA,
      TEX_FORMAT_RGBA8_SNORM},  // k_8_8_8_8_AS_16_16_16_16
-    {TEX_FORMAT_BC1_UNORM, kLoadShaderIndex64bpb, true, XE_GPU_TEXTURE_SWIZZLE_RGBA},  // k_DXT1_AS_16_16_16_16
-    {TEX_FORMAT_BC2_UNORM, kLoadShaderIndex128bpb, true, XE_GPU_TEXTURE_SWIZZLE_RGBA},  // k_DXT2_3_AS_16_16_16_16
-    {TEX_FORMAT_BC3_UNORM, kLoadShaderIndex128bpb, true, XE_GPU_TEXTURE_SWIZZLE_RGBA},  // k_DXT4_5_AS_16_16_16_16
-    {TEX_FORMAT_RGB10A2_UNORM, kLoadShaderIndex32bpb, false, SwapRedBlue(XE_GPU_TEXTURE_SWIZZLE_RGBA)},  // k_2_10_10_10_AS_16_16_16_16
-    {TEX_FORMAT_RGBA16_UNORM, kLoadShaderIndexR11G11B10ToRGBA16, false, XE_GPU_TEXTURE_SWIZZLE_RGBB},  // k_10_11_11_AS_16_16_16_16
-    {TEX_FORMAT_RGBA16_UNORM, kLoadShaderIndexR10G11B11ToRGBA16, false, XE_GPU_TEXTURE_SWIZZLE_RGBB},  // k_11_11_10_AS_16_16_16_16
-    {TEX_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, XE_GPU_TEXTURE_SWIZZLE_RGBB},  // k_32_32_32_FLOAT
-    {TEX_FORMAT_R8_UNORM, kLoadShaderIndexDXT3A, false, XE_GPU_TEXTURE_SWIZZLE_RRRR},  // k_DXT3A
-    {TEX_FORMAT_BC4_UNORM, kLoadShaderIndex64bpb, true, XE_GPU_TEXTURE_SWIZZLE_RRRR},  // k_DXT5A
-    {TEX_FORMAT_RG8_UNORM, kLoadShaderIndexCTX1, false, XE_GPU_TEXTURE_SWIZZLE_RGGG},  // k_CTX1
-    {TEX_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, XE_GPU_TEXTURE_SWIZZLE_RGBA},  // k_DXT3A_AS_1_1_1_1
-    {TEX_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, XE_GPU_TEXTURE_SWIZZLE_RGBA},  // k_8_8_8_8_GAMMA_EDRAM
-    {TEX_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, XE_GPU_TEXTURE_SWIZZLE_RGBA},  // k_2_10_10_10_FLOAT_EDRAM
+    {TEX_FORMAT_BC1_UNORM, kLoadShaderIndex64bpb, true, REXGPU_SWIZZLE_RGBA},  // k_DXT1_AS_16_16_16_16
+    {TEX_FORMAT_BC2_UNORM, kLoadShaderIndex128bpb, true, REXGPU_SWIZZLE_RGBA},  // k_DXT2_3_AS_16_16_16_16
+    {TEX_FORMAT_BC3_UNORM, kLoadShaderIndex128bpb, true, REXGPU_SWIZZLE_RGBA},  // k_DXT4_5_AS_16_16_16_16
+    {TEX_FORMAT_RGB10A2_UNORM, kLoadShaderIndex32bpb, false, SwapRedBlue(REXGPU_SWIZZLE_RGBA)},  // k_2_10_10_10_AS_16_16_16_16
+    {TEX_FORMAT_RGBA16_UNORM, kLoadShaderIndexR11G11B10ToRGBA16, false, REXGPU_SWIZZLE_RGBB},  // k_10_11_11_AS_16_16_16_16
+    {TEX_FORMAT_RGBA16_UNORM, kLoadShaderIndexR10G11B11ToRGBA16, false, REXGPU_SWIZZLE_RGBB},  // k_11_11_10_AS_16_16_16_16
+    {TEX_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, REXGPU_SWIZZLE_RGBB},  // k_32_32_32_FLOAT
+    {TEX_FORMAT_R8_UNORM, kLoadShaderIndexDXT3A, false, REXGPU_SWIZZLE_RRRR},  // k_DXT3A
+    {TEX_FORMAT_BC4_UNORM, kLoadShaderIndex64bpb, true, REXGPU_SWIZZLE_RRRR},  // k_DXT5A
+    {TEX_FORMAT_RG8_UNORM, kLoadShaderIndexCTX1, false, REXGPU_SWIZZLE_RGGG},  // k_CTX1
+    {TEX_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, REXGPU_SWIZZLE_RGBA},  // k_DXT3A_AS_1_1_1_1
+    {TEX_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, REXGPU_SWIZZLE_RGBA},  // k_8_8_8_8_GAMMA_EDRAM
+    {TEX_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, REXGPU_SWIZZLE_RGBA},  // k_2_10_10_10_FLOAT_EDRAM
 };
 
 const GuestTextures::HostFormat& GuestTextures::GetHostFormat(TextureKey key) const {
@@ -288,14 +290,14 @@ const GuestTextures::HostFormat& GuestTextures::GetHostFormat(TextureKey key) co
     return host_format;
   }
   static const HostFormat kDXT1{TEX_FORMAT_RGBA8_UNORM, kLoadShaderIndexDXT1ToRGBA8, false,
-                               XE_GPU_TEXTURE_SWIZZLE_RGBA};
+                               REXGPU_SWIZZLE_RGBA};
   static const HostFormat kDXT2_3{TEX_FORMAT_RGBA8_UNORM, kLoadShaderIndexDXT3ToRGBA8, false,
-                                  XE_GPU_TEXTURE_SWIZZLE_RGBA};
+                                  REXGPU_SWIZZLE_RGBA};
   static const HostFormat kDXT4_5{TEX_FORMAT_RGBA8_UNORM, kLoadShaderIndexDXT5ToRGBA8, false,
-                                  XE_GPU_TEXTURE_SWIZZLE_RGBA};
-  static const HostFormat kDXN{TEX_FORMAT_RG8_UNORM, kLoadShaderIndexDXNToRG8, false, XE_GPU_TEXTURE_SWIZZLE_RGGG};
+                                  REXGPU_SWIZZLE_RGBA};
+  static const HostFormat kDXN{TEX_FORMAT_RG8_UNORM, kLoadShaderIndexDXNToRG8, false, REXGPU_SWIZZLE_RGGG};
   static const HostFormat kDXT5A{TEX_FORMAT_R8_UNORM, kLoadShaderIndexDXT5AToR8, false,
-                                 XE_GPU_TEXTURE_SWIZZLE_RRRR};
+                                 REXGPU_SWIZZLE_RRRR};
   switch (key.format) {
     case xenos::TextureFormat::k_DXT1:
     case xenos::TextureFormat::k_DXT1_AS_16_16_16_16:
@@ -329,13 +331,14 @@ class GuestTextures::HostTexture final : public rg::TextureCache::Texture {
       texture_->CreateView(desc, &signed_view_);
     }
     SetHostMemoryUsage(size);
+    host_size_ = size;
     ++cache.stats_.textures;
     cache.stats_.host_bytes += size;
   }
   ~HostTexture() override {
-    auto& stats = static_cast<GuestTextures&>(texture_cache()).stats_;
+    auto& stats = static_cast<GuestTextures&>(GetTextureCache()).stats_;
     --stats.textures;
-    stats.host_bytes -= GetHostMemoryUsage();
+    stats.host_bytes -= host_size_;
   }
   ITexture* texture() const { return texture_; }
   ITextureView* view() const { return view_; }
@@ -353,11 +356,12 @@ class GuestTextures::HostTexture final : public rg::TextureCache::Texture {
   RefCntAutoPtr<ITexture> texture_;
   ITextureView* view_ = nullptr;
   RefCntAutoPtr<ITextureView> signed_view_;
+  uint64_t host_size_ = 0;  // what SetHostMemoryUsage was told, for the stats
 };
 
 GuestTextures::GuestTextures(const rg::RegisterFile& registers, GuestMemory& memory, ResolvedTextures& resolved,
                              IRenderDevice* device, RecordQueue& queue)
-    : TextureCache(registers, memory, 1, 1),
+    : TextureCache(registers, *internal::Guest().settings, memory, 1, 1),
       memory_(memory),
       resolved_(resolved),
       device_(device),
@@ -376,28 +380,28 @@ bool GuestTextures::Initialize() {
   };
 #define XN_LOAD_SHADER(index, array) {index, load_shaders::array, sizeof(load_shaders::array), #array}
   const Code codes[] = {
-      XN_LOAD_SHADER(kLoadShaderIndex8bpb, texture_load_8bpb_cs),
-      XN_LOAD_SHADER(kLoadShaderIndex16bpb, texture_load_16bpb_cs),
-      XN_LOAD_SHADER(kLoadShaderIndex32bpb, texture_load_32bpb_cs),
-      XN_LOAD_SHADER(kLoadShaderIndex64bpb, texture_load_64bpb_cs),
-      XN_LOAD_SHADER(kLoadShaderIndex128bpb, texture_load_128bpb_cs),
-      XN_LOAD_SHADER(kLoadShaderIndexR5G5B5A1ToB5G5R5A1, texture_load_r5g5b5a1_b5g5r5a1_cs),
-      XN_LOAD_SHADER(kLoadShaderIndexR5G6B5ToRGBA8, texture_load_r5g6b5_rgba8_cs),
-      XN_LOAD_SHADER(kLoadShaderIndexR5G5B6ToB5G6R5WithRBGASwizzle, texture_load_r5g5b6_b5g6r5_swizzle_rbga_cs),
-      XN_LOAD_SHADER(kLoadShaderIndexRGBA4ToRGBA8, texture_load_r4g4b4a4_rgba8_cs),
-      XN_LOAD_SHADER(kLoadShaderIndexGBGR8ToRGB8, texture_load_gbgr8_rgb8_cs),
-      XN_LOAD_SHADER(kLoadShaderIndexBGRG8ToRGB8, texture_load_bgrg8_rgb8_cs),
-      XN_LOAD_SHADER(kLoadShaderIndexR10G11B11ToRGBA16, texture_load_r10g11b11_rgba16_cs),
-      XN_LOAD_SHADER(kLoadShaderIndexR11G11B10ToRGBA16, texture_load_r11g11b10_rgba16_cs),
-      XN_LOAD_SHADER(kLoadShaderIndexDXT1ToRGBA8, texture_load_dxt1_rgba8_cs),
-      XN_LOAD_SHADER(kLoadShaderIndexDXT3ToRGBA8, texture_load_dxt3_rgba8_cs),
-      XN_LOAD_SHADER(kLoadShaderIndexDXT5ToRGBA8, texture_load_dxt5_rgba8_cs),
-      XN_LOAD_SHADER(kLoadShaderIndexDXNToRG8, texture_load_dxn_rg8_cs),
-      XN_LOAD_SHADER(kLoadShaderIndexDXT3A, texture_load_dxt3a_cs),
-      XN_LOAD_SHADER(kLoadShaderIndexDXT5AToR8, texture_load_dxt5a_r8_cs),
-      XN_LOAD_SHADER(kLoadShaderIndexCTX1, texture_load_ctx1_cs),
-      XN_LOAD_SHADER(kLoadShaderIndexDepthUnorm, texture_load_depth_unorm_cs),
-      XN_LOAD_SHADER(kLoadShaderIndexDepthFloat, texture_load_depth_float_cs),
+      XN_LOAD_SHADER(kLoadShaderIndex8bpb, kTextureLoad8BPBCS),
+      XN_LOAD_SHADER(kLoadShaderIndex16bpb, kTextureLoad16BPBCS),
+      XN_LOAD_SHADER(kLoadShaderIndex32bpb, kTextureLoad32BPBCS),
+      XN_LOAD_SHADER(kLoadShaderIndex64bpb, kTextureLoad64BPBCS),
+      XN_LOAD_SHADER(kLoadShaderIndex128bpb, kTextureLoad128BPBCS),
+      XN_LOAD_SHADER(kLoadShaderIndexR5G5B5A1ToB5G5R5A1, kTextureLoadR5G5B5A1B5G5R5A1CS),
+      XN_LOAD_SHADER(kLoadShaderIndexR5G6B5ToRGBA8, kTextureLoadR5G6B5RGBA8CS),
+      XN_LOAD_SHADER(kLoadShaderIndexR5G5B6ToB5G6R5WithRBGASwizzle, kTextureLoadR5G5B6B5G6R5SwizzleRBGACS),
+      XN_LOAD_SHADER(kLoadShaderIndexRGBA4ToRGBA8, kTextureLoadR4G4B4A4RGBA8CS),
+      XN_LOAD_SHADER(kLoadShaderIndexGBGR8ToRGB8, kTextureLoadGBGR8RGB8CS),
+      XN_LOAD_SHADER(kLoadShaderIndexBGRG8ToRGB8, kTextureLoadBGRG8RGB8CS),
+      XN_LOAD_SHADER(kLoadShaderIndexR10G11B11ToRGBA16, kTextureLoadR10G11B11RGBA16CS),
+      XN_LOAD_SHADER(kLoadShaderIndexR11G11B10ToRGBA16, kTextureLoadR11G11B10RGBA16CS),
+      XN_LOAD_SHADER(kLoadShaderIndexDXT1ToRGBA8, kTextureLoadDXT1RGBA8CS),
+      XN_LOAD_SHADER(kLoadShaderIndexDXT3ToRGBA8, kTextureLoadDXT3RGBA8CS),
+      XN_LOAD_SHADER(kLoadShaderIndexDXT5ToRGBA8, kTextureLoadDXT5RGBA8CS),
+      XN_LOAD_SHADER(kLoadShaderIndexDXNToRG8, kTextureLoadDXNRG8CS),
+      XN_LOAD_SHADER(kLoadShaderIndexDXT3A, kTextureLoadDXT3ACS),
+      XN_LOAD_SHADER(kLoadShaderIndexDXT5AToR8, kTextureLoadDXT5AR8CS),
+      XN_LOAD_SHADER(kLoadShaderIndexCTX1, kTextureLoadCTX1CS),
+      XN_LOAD_SHADER(kLoadShaderIndexDepthUnorm, kTextureLoadDepthUNormCS),
+      XN_LOAD_SHADER(kLoadShaderIndexDepthFloat, kTextureLoadDepthFloatCS),
   };
 #undef XN_LOAD_SHADER
   for (const Code& code : codes) {
@@ -444,7 +448,7 @@ bool GuestTextures::Initialize() {
 void GuestTextures::RequestTextures(uint32_t used_texture_mask) {
   // Marking all 32 written computed every used binding again in every draw (BindingInfoFromFetchConstant, the
   // host format's swizzle): about 5 % of the renderer thread in Kameo's first level (D83).
-  const uint32_t* fetch_constants = &register_file()[rg::XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0];
+  const uint32_t* fetch_constants = &GetRegisterFile().values[rg::XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0];
   uint32_t remaining = used_texture_mask;
   uint32_t index;
   while (rex::bit_scan_forward(remaining, &index)) {
@@ -462,7 +466,7 @@ void GuestTextures::RequestTextures(uint32_t used_texture_mask) {
   memory_.EndTextureRequests();
 }
 
-void GuestTextures::UpdateTextureBindingsImpl(uint32_t fetch_constant_mask) {
+void GuestTextures::UpdateHostTextureBindings(uint32_t fetch_constant_mask) {
   (void)fetch_constant_mask;
   ++generation_;
 }
@@ -495,7 +499,7 @@ ITextureView* GuestTextures::GetView(uint32_t fetch_constant, xenos::FetchOpDime
   // the shader's swizzle and sign constants, D146, stay right for an RGBA8 image); not for a signed reading.
   if (replacements_ && texture->base_hash && !is_signed && binding->key.GetDepthOrArraySize() == 1 &&
       binding->key.dimension == xenos::DataDimension::k2DOrStacked &&
-      GetHostFormat(binding->key).swizzle == XE_GPU_TEXTURE_SWIZZLE_RGBA) {
+      GetHostFormat(binding->key).swizzle == REXGPU_SWIZZLE_RGBA) {
     if (ITextureView* replacement = replacements_->Find(*texture->base_hash)) return replacement;
   }
   // A signed binding reads the same bits as signed normalized values, as the SDK's Vulkan backend does (D85). The
@@ -602,8 +606,8 @@ bool GuestTextures::TryLoadTextureDataFromResolveCache(Texture& texture, bool lo
   // Resolve destinations hold no data in guest memory (resolves write host textures only): skip the load.
   // GetView's callers bind the resolved texture instead, unless it was invalidated or the format is one a resolve
   // does not write (D70).
-  return load_base && ResolvableFormat(uint32_t(texture.key().format)) &&
-         resolved_.FindNewest(texture.key().base_page << 12) != nullptr;
+  return load_base && ResolvableFormat(uint32_t(texture.GetKey().format)) &&
+         resolved_.FindNewest(texture.GetKey().base_page << 12) != nullptr;
 }
 
 // D148: the byte ranges of a texture's mips that its image is made of, relative to the mip address. A packed mip
@@ -619,7 +623,7 @@ static void MipsReadRanges(xenos::DataDimension dimension, bool tiled, xenos::Te
   uint32_t packed = layout.packed_level;
   if (dimension != xenos::DataDimension::k2DOrStacked || !tiled || packed == 0 || packed > layout.max_level) return;
   const rg::FormatInfo* info = rg::FormatInfo::Get(format);
-  uint32_t bytes_per_block = info->bytes_per_block();
+  uint32_t bytes_per_block = info->GetBytesPerBlock();
   if (!bytes_per_block || (bytes_per_block & (bytes_per_block - 1))) return;
   uint32_t bytes_per_block_log2 = rex::log2_floor(bytes_per_block);
   const texture_util::TextureGuestLayout::Level& tail = layout.mips[packed];
@@ -628,7 +632,7 @@ static void MipsReadRanges(xenos::DataDimension dimension, bool tiled, xenos::Te
   // The levels above the tail, whole.
   runs.emplace_back(0, layout.mip_offsets_bytes[packed]);
   for (uint32_t slice = 0; slice < std::max(layout.array_size, UINT32_C(1)); ++slice) {
-    uint32_t slice_offset = layout.mip_offsets_bytes[packed] + slice * tail.array_slice_stride_bytes;
+    uint32_t slice_offset = layout.mip_offsets_bytes[packed] + slice * tail.array_layer_stride_bytes;
     for (uint32_t level = packed; level <= layout.max_level; ++level) {
       uint32_t x_blocks, y_blocks, z_blocks;
       if (!texture_util::GetPackedMipOffset(width, height, 1, format, level, x_blocks, y_blocks, z_blocks)) {
@@ -664,14 +668,14 @@ static void MipsReadRanges(xenos::DataDimension dimension, bool tiled, xenos::Te
   if (covered >= mips_size) ranges.clear();
 }
 
-bool GuestTextures::LoadTextureDataFromResidentMemoryImpl(Texture& texture, bool load_base, bool load_mips) {
+bool GuestTextures::LoadHostTextureDataFromResidentMemory(Texture& texture, bool load_base, bool load_mips) {
   // SharedMemory invalidates a whole 256 KB block around a CPU write (fewer access violations to catch), so
   // CPU data that a game keeps next to a texture and writes every frame makes the texture outdated with its
   // data intact. What did not change is not loaded again.
   auto& host_texture = static_cast<HostTexture&>(texture);
-  TextureKey key = host_texture.key();
+  TextureKey key = host_texture.GetKey();
   auto hash = [&](uint32_t page, uint32_t size) {
-    return XXH3_64bits(memory_.memory().TranslatePhysical<const uint8_t*>(page << 12), size);
+    return XXH3_64bits(internal::PhysicalPointer(page << 12), size);
   };
   uint64_t base_hash = 0, mips_hash = 0;
   if (load_base) {
@@ -679,8 +683,8 @@ bool GuestTextures::LoadTextureDataFromResidentMemoryImpl(Texture& texture, bool
     load_base = host_texture.base_hash != base_hash;
     // D176: each texture's hash once, the name of an image that replaces it (native_x_renderer_texture_log), and its
     // base level as a DDS file (native_x_renderer_texture_dump).
-    static const bool log = REXCVAR_GET(native_x_renderer_texture_log);
-    static const bool dump = REXCVAR_GET(native_x_renderer_texture_dump);
+    static const bool log = GetSettings().texture_log.Get();
+    static const bool dump = GetSettings().texture_dump.Get();
     if ((log || dump) && load_base) {
       static std::mutex log_mutex;
       static std::unordered_set<uint64_t> logged;
@@ -689,14 +693,14 @@ bool GuestTextures::LoadTextureDataFromResidentMemoryImpl(Texture& texture, bool
       if (first && dump) {
         DumpTexture({key.format, key.GetWidth(), key.GetHeight(), key.GetDepthOrArraySize(), bool(key.tiled),
                      key.endianness, key.dimension},
-                    host_texture.guest_layout(),
-                    memory_.memory().TranslatePhysical<const uint8_t*>(key.base_page << 12), base_hash);
+                    host_texture.GetGuestLayout(),
+                    internal::PhysicalPointer(key.base_page << 12), base_hash);
       }
       if (first && log) {
         const rg::FormatInfo* info = rg::FormatInfo::Get(key.format);
         REXLOG_INFO("[native_x_renderer] texture {:016X}: {} {}x{}{}, {} levels{}", base_hash, info ? info->name : "?",
                     key.GetWidth(), key.GetHeight(),
-                    key.GetDepthOrArraySize() > 1 ? fmt::format("x{}", key.GetDepthOrArraySize()) : std::string(),
+                    key.GetDepthOrArraySize() > 1 ? std::format("x{}", key.GetDepthOrArraySize()) : std::string(),
                     key.mip_max_level + 1,
                     key.dimension == xenos::DataDimension::kCube ? ", cube"
                     : key.dimension == xenos::DataDimension::k3D ? ", 3D"
@@ -707,7 +711,7 @@ bool GuestTextures::LoadTextureDataFromResidentMemoryImpl(Texture& texture, bool
   if (load_mips) {
     uint32_t mips_size = host_texture.GetGuestMipsSize();
     if (!host_texture.mips_ranges_known) {
-      MipsReadRanges(key.dimension, key.tiled, key.format, key.GetWidth(), key.GetHeight(), host_texture.guest_layout(),
+      MipsReadRanges(key.dimension, key.tiled, key.format, key.GetWidth(), key.GetHeight(), host_texture.GetGuestLayout(),
                      mips_size, host_texture.mips_ranges);
       host_texture.mips_ranges_known = true;
     }
@@ -715,7 +719,7 @@ bool GuestTextures::LoadTextureDataFromResidentMemoryImpl(Texture& texture, bool
       mips_hash = hash(key.mip_page, mips_size);
     } else {
       // D148: only the bytes the image is made of.
-      const uint8_t* mips = memory_.memory().TranslatePhysical<const uint8_t*>(key.mip_page << 12);
+      const uint8_t* mips = internal::PhysicalPointer(key.mip_page << 12);
       XXH3_state_t state;
       XXH3_64bits_reset(&state);
       for (auto [start, end] : host_texture.mips_ranges) XXH3_64bits_update(&state, mips + start, end - start);
@@ -733,11 +737,11 @@ bool GuestTextures::LoadTextureDataFromResidentMemoryImpl(Texture& texture, bool
   return true;
 }
 
-// VulkanTextureCache::LoadTextureDataFromResidentMemoryImpl, at resolution scale 1, on DiligentCore: the load
+// VulkanTextureCache::LoadHostTextureDataFromResidentMemory, at resolution scale 1, on DiligentCore: the load
 // shader reads the guest memory mirror and writes the host layout into a scratch buffer, which is then
 // copied into the texture level by level.
 bool GuestTextures::LoadFromMemory(HostTexture& host_texture, bool load_base, bool load_mips) {
-  TextureKey key = host_texture.key();
+  TextureKey key = host_texture.GetKey();
   const HostFormat& host_format = GetHostFormat(key);
   LoadShaderIndex load_shader = host_format.load_shader;
   if (load_shader == kLoadShaderIndexUnknown) return false;
@@ -745,7 +749,7 @@ bool GuestTextures::LoadFromMemory(HostTexture& host_texture, bool load_base, bo
   if (!pipeline.pso) return false;
   const LoadShaderInfo& load_shader_info = GetLoadShaderInfo(load_shader);
 
-  const texture_util::TextureGuestLayout& guest_layout = host_texture.guest_layout();
+  const texture_util::TextureGuestLayout& guest_layout = host_texture.GetGuestLayout();
   bool is_3d = key.dimension == xenos::DataDimension::k3D;
   uint32_t width = key.GetWidth(), height = key.GetHeight();
   uint32_t depth_or_array_size = key.GetDepthOrArraySize();
@@ -753,7 +757,7 @@ bool GuestTextures::LoadFromMemory(HostTexture& host_texture, bool load_base, bo
   uint32_t array_size = is_3d ? 1 : depth_or_array_size;
   const rg::FormatInfo* guest_format_info = rg::FormatInfo::Get(key.format);
   uint32_t block_width = guest_format_info->block_width, block_height = guest_format_info->block_height;
-  uint32_t bytes_per_block = guest_format_info->bytes_per_block();
+  uint32_t bytes_per_block = guest_format_info->GetBytesPerBlock();
   uint32_t level_first = load_base ? 0 : 1;
   uint32_t level_last = load_mips ? key.mip_max_level : 0;
   if (level_first > level_last) return true;
@@ -798,7 +802,7 @@ bool GuestTextures::LoadFromMemory(HostTexture& host_texture, bool load_base, bo
       level_z_texels = std::max(depth >> level, UINT32_C(1));
     }
     level_host_layout.x_pitch_blocks =
-        rex::round_up((level_x_texels + (host_block_width - 1)) / host_block_width, host_x_blocks_per_thread);
+        rex::RoundUp((level_x_texels + (host_block_width - 1)) / host_block_width, host_x_blocks_per_thread);
     level_host_layout.y_pitch_blocks = (level_y_texels + (host_block_height - 1)) / host_block_height;
     level_host_layout.slice_size_bytes = uint64_t(load_shader_info.bytes_per_host_block) *
                                          level_host_layout.x_pitch_blocks * level_host_layout.y_pitch_blocks *
@@ -832,7 +836,7 @@ bool GuestTextures::LoadFromMemory(HostTexture& host_texture, bool load_base, bo
   // The guest data: views of the guest memory mirror at the base and mip pages.
   uint64_t source_alignment = UINT64_C(1) << load_shader_info.source_bpe_log2;
   auto make_source_view = [&](uint32_t start, uint32_t size) -> RefCntAutoPtr<IBufferView> {
-    uint64_t range = rex::align(uint64_t(size), std::max(source_alignment, uint64_t(16)));
+    uint64_t range = rex::RoundUp(uint64_t(size), std::max(source_alignment, uint64_t(16)));
     if (!size || range > uint64_t(rg::SharedMemory::kBufferSize) - start) return {};
     BufferViewDesc view_desc;
     view_desc.ViewType = BUFFER_VIEW_SHADER_RESOURCE;
@@ -882,7 +886,7 @@ bool GuestTextures::LoadFromMemory(HostTexture& host_texture, bool load_base, bo
     uint32_t level_guest_pitch = level_guest_layout.row_pitch_bytes;
     if (key.tiled) level_guest_pitch /= bytes_per_block;
     constants.guest_pitch_aligned = level_guest_pitch;
-    constants.guest_z_stride_block_rows_aligned = level_guest_layout.z_slice_stride_block_rows;
+    constants.guest_z_stride_block_rows_aligned = level_guest_layout.z_layer_stride_block_rows;
     uint32_t level_width, level_height, level_depth;
     if (level == level_packed) {
       level_width = level_guest_layout.x_extent_blocks * block_width;
@@ -906,7 +910,7 @@ bool GuestTextures::LoadFromMemory(HostTexture& host_texture, bool load_base, bo
     constants.host_pitch = load_shader_info.bytes_per_host_block * level_host_layout.x_pitch_blocks;
     for (uint32_t slice = 0; slice < array_size; ++slice) {
       dispatches.push_back({is_base, constants, {group_count_x, group_count_y, constants.size_blocks[2]}});
-      constants.guest_offset += level_guest_layout.array_slice_stride_bytes;
+      constants.guest_offset += level_guest_layout.array_layer_stride_bytes;
       constants.host_offset += uint32_t(level_host_layout.slice_size_bytes);
     }
   }

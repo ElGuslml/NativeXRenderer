@@ -1,6 +1,9 @@
 // NativeXRenderer - see draw.h.
 
 #include "draw.h"
+#include "sdk.h"
+#include "internal.h"
+#include "settings.h"
 
 #include "device.h"
 #include "glsl.h"
@@ -16,11 +19,10 @@
 
 #include <rex/bit.h>
 #include <rex/types.h>
-#include <rex/cvar.h>
-#include <rex/graphics/register_file.h>
-#include <rex/graphics/registers.h>
-#include <rex/graphics/util/draw.h>
-#include <rex/logging.h>
+#include <rex/xenos/register.h>
+#include <rex/xenos/register.h>
+#include "gpu/xenos/draw_state.h"
+#include <rex/logging/log_category.h>
 
 #include <algorithm>
 #include <bit>
@@ -36,38 +38,19 @@
 
 #include <xxhash.h>
 
-REXCVAR_DEFINE_INT32(native_x_renderer_draw_log, 0, "NativeXRenderer",
-                     "Bring-up: log the first N draws NativeXRenderer processes (primitive, indices, shaders)");
-REXCVAR_DEFINE_STRING(native_x_renderer_alpha_to_coverage, "auto", "NativeXRenderer",
-                      "Alpha to coverage on targets without MSAA (D69, D114, D138): auto (blend on surfaces the game "
-                      "draws with MSAA, dither on those it draws at 1x), blend (the color blended by its alpha, depth "
-                      "written where the alpha is at least 0.5: close to the game's MSAA) or dither (the shader's 2x2 "
-                      "pattern, as on the console without MSAA; it needs the GPU's sample rate shading, without which "
-                      "alpha to coverage is off there)");
-REXCVAR_DEFINE_BOOL(native_x_renderer_texel_offset_constants, true, "NativeXRenderer",
-                    "For a game whose profile lists them (D143): a filter's sample offsets in a texture's texels follow "
-                    "the texture's size on the host (a shadow map drawn larger by the shadow quality: its samples stay "
-                    "neighbours, smooth edges); false = the game's offsets, which step over host texels");
-REXCVAR_DEFINE_BOOL(native_x_renderer_scale_in_constants, true, "NativeXRenderer",
-                    "The translated shaders read the render scale they revert from each draw's constants (read at "
-                    "startup, D128): one translation, and so one driver pipeline cache, for every window size and "
-                    "internal resolution, and a draw at another scale (reduced, a shadow map, a native copy of the "
-                    "screen) reads its pixel position right; false: the scale is written into each translation");
 
 namespace native_x_renderer {
 
 using namespace Diligent;
-namespace rg = rex::graphics;
-namespace xenos = rex::graphics::xenos;
-namespace reg = rex::graphics::reg;
-namespace draw_util = rex::graphics::draw_util;
-using Translator = rg::SpirvShaderTranslator;
+namespace reg = rex::xenos::reg;
+namespace draw_util = rg::draw_util;
+using Translator = rg::SPIRVShaderTranslator;
 
 // What one draw computed, for the system constants.
 struct DrawContext {
   const rg::RegisterFile* regs;
   const rg::PrimitiveProcessor::ProcessingResult* primitives;
-  const draw_util::ViewportInfo* viewport;
+  const draw_util::HostViewport* viewport;
   bool polygonal;
   uint32_t used_texture_mask;
   bool alpha_to_coverage_blended;  // D69: no dither; a depth-writing draw tests alpha against 0.5
@@ -78,7 +61,7 @@ struct DrawContext {
 
 bool DrawBlendsRt0(const rg::RegisterFile& regs) {
   if (!(regs.values[rg::XE_GPU_REG_RB_COLOR_MASK] & 0xF)) return false;
-  auto blend = regs.Get<reg::RB_BLENDCONTROL>(reg::RB_BLENDCONTROL::rt_register_indices[0]);
+  auto blend = regs.Get<reg::RB_BLENDCONTROL>(reg::RB_BLENDCONTROL::kRTRegisterIndices[0]);
   return !(blend.color_srcblend == xenos::BlendFactor::kOne && blend.color_destblend == xenos::BlendFactor::kZero &&
            blend.color_comb_fcn == xenos::BlendOp::kAdd);
 }
@@ -291,27 +274,27 @@ DrawPath::~DrawPath() {
   if (resolved_) resolved_->Watch(nullptr);  // before the guest memory mirror goes
 }
 
-bool DrawPath::Initialize(Device& device, rg::RegisterFile& registers, rex::memory::Memory& memory,
-                          ResolvedTextures& resolved, const RenderScale& scale,
-                          const std::filesystem::path& storage) {
+bool DrawPath::Initialize(Device& device, rg::RegisterFile& registers, ResolvedTextures& resolved,
+                          const RenderScale& scale, const std::filesystem::path& storage) {
   device_ = &device;
   registers_ = &registers;
   scale_ = scale;
   IRenderDevice* render_device = device.device();
   IDeviceContext* context = device.context();
 
-  memory_ = std::make_unique<GuestMemory>(memory, render_device, device.queue());
+  memory_ = std::make_unique<GuestMemory>(*internal::Guest().memory, *internal::Guest().watch, render_device,
+                                          device.queue());
   if (!memory_->Initialize()) return false;
   // Resolved textures are invalidated when their guest memory changes, which the mirror's watches report (D70).
   resolved_ = &resolved;
   resolved.Watch(memory_.get());
-  primitives_ = std::make_unique<Primitives>(registers, memory, *memory_, render_device, device.queue());
+  primitives_ = std::make_unique<Primitives>(registers, *memory_, render_device, device.queue());
   if (!primitives_->Initialize()) {
     REXLOG_ERROR("[native_x_renderer] could not initialize primitive processing");
     return false;
   }
   shaders_ = std::make_unique<ShaderCache>();
-  if (!shaders_->Initialize(render_device, scale_, REXCVAR_GET(native_x_renderer_scale_in_constants))) return false;
+  if (!shaders_->Initialize(render_device, scale_, GetSettings().scale_in_constants.Get())) return false;
   guest_textures_ = std::make_unique<GuestTextures>(registers, *memory_, resolved, render_device, device.queue());
   if (!guest_textures_->Initialize()) return false;
   // Frame numbers are the device's: frame N is recorded after N - 1 presents and complete when the device's
@@ -340,7 +323,7 @@ bool DrawPath::Initialize(Device& device, rg::RegisterFile& registers, rex::memo
   pipelines_ = std::make_unique<PipelineCache>();
   pipelines_->Initialize(render_device, buffers, device.pipeline_library());
   if (!storage.empty()) OpenStorage(storage);
-  const std::string& alpha_to_coverage = REXCVAR_GET(native_x_renderer_alpha_to_coverage);
+  const std::string& alpha_to_coverage = GetSettings().alpha_to_coverage.Get();
   alpha_to_coverage_blend_.msaa = alpha_to_coverage != "dither";
   alpha_to_coverage_blend_.one = alpha_to_coverage == "blend";
   REXLOG_INFO("[native_x_renderer] alpha to coverage: {}",
@@ -388,7 +371,7 @@ void DrawPath::OpenStorage(const std::filesystem::path& storage) {
   bool pending = false;
   // Every stored translation, also those of draws that make no pipeline (no target, for one).
   for (const auto& translation : translations) {
-    if (rg::SpirvShader* shader = shaders_->Find(xenos::ShaderType(translation.type), translation.hash)) {
+    if (rg::SPIRVShader* shader = shaders_->Find(xenos::ShaderType(translation.type), translation.hash)) {
       shaders_->GetHostShader(*shader, translation.modification, pending);
     }
   }
@@ -486,18 +469,18 @@ void DrawPath::SavePipelineCache() {
   pipelines_unsaved_ = 0;
 }
 
-rg::SpirvShader* DrawPath::FindShader(xenos::ShaderType type, const StateTracker::Program& program,
+rg::SPIRVShader* DrawPath::FindShader(xenos::ShaderType type, const StateTracker::Program& program,
                                       bool* new_failure) {
   if (new_failure) *new_failure = false;
   ShaderEntry& entry = shader_entries_[(program.hash + uint32_t(type)) & (shader_entries_.size() - 1)];
   if (entry.shader && entry.hash == program.hash && entry.type == uint32_t(type)) return entry.shader;
-  rg::SpirvShader* shader =
+  rg::SPIRVShader* shader =
       shaders_->Get(type, program.ucode.data(), uint32_t(program.ucode.size()), program.hash, new_failure);
   if (shader) entry = {program.hash, uint32_t(type), shader};
   return shader;
 }
 
-IShader* DrawPath::FindHostShader(rg::SpirvShader& shader, uint64_t modification, bool& pending) {
+IShader* DrawPath::FindHostShader(rg::SPIRVShader& shader, uint64_t modification, bool& pending) {
   uint64_t key = reinterpret_cast<uintptr_t>(&shader) ^ (modification * 0x9E3779B97F4A7C15ull);
   HostShaderEntry& entry = host_shader_entries_[(key ^ (key >> 29)) & (host_shader_entries_.size() - 1)];
   if (entry.host && entry.shader == &shader && entry.modification == modification) {
@@ -514,7 +497,7 @@ bool DrawPath::AddDrawRanges(const StateTracker::Program& vertex_program, const 
   if (vertex_program.ucode.empty()) return false;
   const uint32_t type = uint32_t(xenos::ShaderType::kVertex);
   const ShaderEntry& entry = shader_entries_[(vertex_program.hash + type) & (shader_entries_.size() - 1)];
-  rg::SpirvShader* shader = entry.shader && entry.hash == vertex_program.hash && entry.type == type
+  rg::SPIRVShader* shader = entry.shader && entry.hash == vertex_program.hash && entry.type == type
                                 ? entry.shader
                                 : shaders_->Find(xenos::ShaderType::kVertex, vertex_program.hash);
   if (!shader) return false;
@@ -525,13 +508,13 @@ bool DrawPath::AddDrawRanges(const StateTracker::Program& vertex_program, const 
     }
   };
   // Vertices: as DrawInternal requests them.
-  const rg::Shader::ConstantRegisterMap& constants = shader->constant_register_map();
+  const rg::Shader::ConstantRegisterMap& constants = shader->GetConstantRegisterMap();
   for (uint32_t i = 0; i < std::size(constants.vertex_fetch_bitmap); ++i) {
     uint32_t bits = constants.vertex_fetch_bitmap[i];
     uint32_t bit;
     while (rex::bit_scan_forward(bits, &bit)) {
       bits &= ~(1u << bit);
-      xenos::xe_gpu_vertex_fetch_t fetch = regs.GetVertexFetch(i * 32 + bit);
+      xenos::VertexFetch fetch = regs.GetVertexFetch(i * 32 + bit);
       if (fetch.type == xenos::FetchConstantType::kVertex) add(fetch.address << 2, fetch.size << 2);
     }
   }
@@ -587,15 +570,15 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
   RecordQueue& queue = device_->queue();
   const uint64_t copies_at_start = memory_->copies();  // D98
 
-  xenos::EdramMode edram_mode = regs.Get<reg::RB_MODECONTROL>().edram_mode;
-  if (edram_mode != xenos::EdramMode::kColorDepth && edram_mode != xenos::EdramMode::kDepthOnly) return false;
+  xenos::EDRAMMode edram_mode = regs.Get<reg::RB_MODECONTROL>().edram_mode;
+  if (edram_mode != xenos::EDRAMMode::kColorDepth && edram_mode != xenos::EDRAMMode::kDepthOnly) return false;
 
   // Shaders.
   // A program the SDK cannot analyze: where it came from, once (bring-up diagnostics).
   auto log_bad_program = [](const char* stage, const StateTracker::Program& program) {
     std::string dwords;
     for (size_t i = 0; i < program.ucode.size() && i < 512; ++i) {
-      dwords += fmt::format(" {:08X}", rex::byte_swap(program.ucode[i]));
+      dwords += std::format(" {:08X}", rex::byte_swap(program.ucode[i]));
     }
     REXLOG_ERROR("[native_x_renderer] the {} program came from {} at {:#x} (packet {:#x}) in {}:{}", stage,
                  program.immediate ? "IM_LOAD_IMMEDIATE" : "IM_LOAD", program.address, program.packet,
@@ -603,20 +586,20 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
   };
   if (vertex_program.ucode.empty()) return false;
   bool new_failure = false;
-  rg::SpirvShader* vertex_shader = FindShader(xenos::ShaderType::kVertex, vertex_program, &new_failure);
+  rg::SPIRVShader* vertex_shader = FindShader(xenos::ShaderType::kVertex, vertex_program, &new_failure);
   if (!vertex_shader) {
     if (new_failure) log_bad_program("vertex", vertex_program);
     ++stats_.failed;
     return false;
   }
-  if (vertex_shader->memexport_eM_written()) {
+  if (vertex_shader->GetMemExportEMWritten()) {
     NATIVE_X_RENDERER_WARN_ONCE("[native_x_renderer] a vertex shader uses memory export: not supported yet");
     return false;
   }
   bool polygonal = draw_util::IsPrimitivePolygonal(regs);
   if (!draw_util::IsRasterizationPotentiallyDone(regs, polygonal)) return false;
-  rg::SpirvShader* pixel_shader = nullptr;
-  if (edram_mode == xenos::EdramMode::kColorDepth) {
+  rg::SPIRVShader* pixel_shader = nullptr;
+  if (edram_mode == xenos::EDRAMMode::kColorDepth) {
     if (!pixel_program.ucode.empty()) {
       pixel_shader = FindShader(xenos::ShaderType::kPixel, pixel_program, &new_failure);
       if (!pixel_shader) {
@@ -624,7 +607,7 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
         ++stats_.failed;
         return false;
       }
-      if (pixel_shader->memexport_eM_written()) {
+      if (pixel_shader->GetMemExportEMWritten()) {
         NATIVE_X_RENDERER_WARN_ONCE("[native_x_renderer] a pixel shader uses memory export: not supported yet");
         return false;
       }
@@ -634,7 +617,7 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
   reg::RB_DEPTHCONTROL depth_control = draw_util::GetNormalizedDepthControl(regs);
   uint32_t param_gen_position = UINT32_MAX;
   uint32_t interpolator_mask =
-      pixel_shader ? vertex_shader->writes_interpolators() &
+      pixel_shader ? vertex_shader->GetWritesInterpolators() &
                          pixel_shader->GetInterpolatorInputMask(regs.Get<reg::SQ_PROGRAM_CNTL>(),
                                                                 regs.Get<reg::SQ_CONTEXT_MISC>(), param_gen_position)
                    : 0;
@@ -651,7 +634,7 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
     return false;
   }
   static int32_t logged_draws = 0;
-  if (logged_draws < REXCVAR_GET(native_x_renderer_draw_log)) {
+  if (logged_draws < GetSettings().draw_log.Get()) {
     ++logged_draws;
     REXLOG_INFO("[native_x_renderer] draw {}: VGT_DRAW_INITIATOR {:08X} DMA base {:08X} size {:08X}; guest {} x{} -> host {} x{}, "
                 "index buffer type {}, VS type {}, VS {:016X} PS {:016X}",
@@ -659,8 +642,8 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
                 regs[rg::XE_GPU_REG_VGT_DMA_SIZE], uint32_t(primitives.guest_primitive_type),
                 primitives.guest_draw_vertex_count, uint32_t(primitives.host_primitive_type),
                 primitives.host_draw_vertex_count, uint32_t(primitives.index_buffer_type),
-                uint32_t(primitives.host_vertex_shader_type), vertex_shader->ucode_data_hash(),
-                pixel_shader ? pixel_shader->ucode_data_hash() : 0);
+                uint32_t(primitives.host_vertex_shader_type), vertex_shader->GetUcodeDataHash(),
+                pixel_shader ? pixel_shader->GetUcodeDataHash() : 0);
   }
   if (!primitives.host_draw_vertex_count) return false;
   PRIMITIVE_TOPOLOGY topology;
@@ -694,7 +677,7 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
     vertex_modification.vertex.output_point_parameters = uint32_t(param_gen_position != UINT32_MAX);
   } else {
     vertex_modification.vertex.output_point_parameters =
-        uint32_t((vertex_shader->writes_point_size_edge_flag_kill_vertex() & 0b001) &&
+        uint32_t((vertex_shader->GetWritesPointSizeEdgeFlagKillVertex() & 0b001) &&
                  guest_primitive_type == xenos::PrimitiveType::kPointList);
   }
   vertex_modification.vertex.vertex_kill_and = 0;
@@ -726,9 +709,9 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
     }
     using DepthStencilMode = Translator::Modification::DepthStencilMode;
     pixel_modification.pixel.depth_stencil_mode =
-        pixel_shader->implicit_early_z_write_allowed() &&
-                (!pixel_shader->writes_color_target(0) ||
-                 !draw_util::DoesCoverageDependOnAlpha(regs.Get<reg::RB_COLORCONTROL>()))
+        pixel_shader->IsImplicitEarlyZWriteAllowed() &&
+                (!pixel_shader->IsColorTargetWritten(0) ||
+                 !DoesCoverageDependOnAlpha(regs.Get<reg::RB_COLORCONTROL>()))
             ? DepthStencilMode::kEarlyHint
             : DepthStencilMode::kNoModifiers;
     bool pixel_translating = false;
@@ -777,7 +760,7 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
   }
 
   // Render targets: the colors the pixel shader writes with a non-empty mask, depth if tested.
-  uint32_t color_mask = pixel_shader ? draw_util::GetNormalizedColorMask(regs, pixel_shader->writes_color_targets()) : 0;
+  uint32_t color_mask = pixel_shader ? draw_util::GetNormalizedColorMask(regs, pixel_shader->GetWritesColorTargets()) : 0;
   ITextureView* render_target_views[4] = {};
   uint32_t render_target_count = 0, samples = 0;
   PipelineState state;
@@ -887,7 +870,7 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
     PipelineState::Target& target = state.targets[i];
     target.write_mask = uint8_t((color_mask >> (4 * i)) & 0xF);
     if (!target.write_mask) continue;
-    auto blend = regs.Get<reg::RB_BLENDCONTROL>(reg::RB_BLENDCONTROL::rt_register_indices[i]);
+    auto blend = regs.Get<reg::RB_BLENDCONTROL>(reg::RB_BLENDCONTROL::kRTRegisterIndices[i]);
     target.src = uint8_t(BlendFactor(blend.color_srcblend, false));
     target.dst = uint8_t(BlendFactor(blend.color_destblend, false));
     target.op = uint8_t(BlendOp(blend.color_comb_fcn));
@@ -909,7 +892,7 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
   // the console dithers too, and its objects are solid there: the dither stays (D114; blending made GH Metallica's
   // hair and Kameo's grass see-through). The translated shader dithers through its sample mask, which needs the
   // GPU's sample rate shading (D138): without it alpha to coverage is off on such a surface.
-  bool guest_msaa = regs.Get<reg::RB_SURFACE_INFO>().msaa_samples != xenos::MsaaSamples::k1X;
+  bool guest_msaa = regs.Get<reg::RB_SURFACE_INFO>().msaa_samples != xenos::MSAASamples::k1X;
   bool alpha_to_coverage_blended = (guest_msaa ? alpha_to_coverage_blend_.msaa : alpha_to_coverage_blend_.one) &&
                                    pixel_shader && regs.Get<reg::RB_COLORCONTROL>().alpha_to_mask_enable;
   if (alpha_to_coverage_blended) {
@@ -932,8 +915,8 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
   if (created) {
     // Kept for the next run (D42).
     if (storage_) {
-      storage_->AddPipeline({vertex_shader->ucode_data_hash(), vertex_modification.value,
-                             pixel_shader ? pixel_shader->ucode_data_hash() : 0,
+      storage_->AddPipeline({vertex_shader->GetUcodeDataHash(), vertex_modification.value,
+                             pixel_shader ? pixel_shader->GetUcodeDataHash() : 0,
                              pixel_modification_value, state});
     }
     ++pipelines_unsaved_;
@@ -987,9 +970,9 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
   const uint32_t viewport_max[2] = {
       std::clamp(uint32_t(float(device_->max_viewport_width()) / std::max(sized->scale.x, 1.0f)), 1u, 16384u),
       std::clamp(uint32_t(float(device_->max_viewport_height()) / std::max(sized->scale.y, 1.0f)), 1u, 16384u)};
-  draw_util::ViewportInfo viewport_info;
-  draw_util::GetHostViewportInfo(regs, 1, 1, true, viewport_max[0], viewport_max[1], true, depth_control, false, false,
-                                 pixel_shader && pixel_shader->writes_depth(), viewport_info);
+  draw_util::HostViewport viewport_info;
+  draw_util::GetHostViewport(*internal::Guest().settings, regs, 1, 1, true, viewport_max[0], viewport_max[1], true, depth_control, false, false,
+                                 pixel_shader && pixel_shader->IsDepthWritten(), viewport_info);
   if (!viewport_info.xy_extent[0] || !viewport_info.xy_extent[1]) return false;
   // The SDK clamps the scissor to the surface's pitch. In a tiled pass the surface is one tile's, the host target every
   // tile's (D60): with tiles side by side (Rock Band 2's two of 640x720 across a 1280x720 image) the clamp kept the
@@ -1035,14 +1018,14 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
   // signal; its own requests went through the SDK's whole path every time, since an unwatched page is never valid
   // (D151).
   const bool request_vertices = !requested_ahead_;
-  const rg::Shader::ConstantRegisterMap& vertex_constants = vertex_shader->constant_register_map();
+  const rg::Shader::ConstantRegisterMap& vertex_constants = vertex_shader->GetConstantRegisterMap();
   uint32_t first_vertex_address = 0;  // for the object motion's key (D48)
   for (uint32_t i = 0; i < std::size(vertex_constants.vertex_fetch_bitmap); ++i) {
     uint32_t bits = vertex_constants.vertex_fetch_bitmap[i];
     uint32_t bit;
     while (rex::bit_scan_forward(bits, &bit)) {
       bits &= ~(1u << bit);
-      xenos::xe_gpu_vertex_fetch_t fetch = regs.GetVertexFetch(i * 32 + bit);
+      xenos::VertexFetch fetch = regs.GetVertexFetch(i * 32 + bit);
       if (fetch.type != xenos::FetchConstantType::kVertex) continue;
       if (!first_vertex_address) first_vertex_address = fetch.address;
       if (request_vertices) memory_->RequestRange(fetch.address << 2, fetch.size << 2);
@@ -1082,16 +1065,16 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
     MappedBuffer map(queue, system_constants_buffer_);
     std::memcpy(map.data(), &system_constants_, sizeof(system_constants_));
   }
-  const rg::SpirvShader* stage_shaders[2] = {vertex_shader, pixel_shader};
+  const rg::SPIRVShader* stage_shaders[2] = {vertex_shader, pixel_shader};
   // The vertex shader's are also kept for the object motion (D48).
   vertex_constants_.clear();
   vertex_registers_.clear();
   for (uint32_t stage = 0; stage < 2; ++stage) {
-    const rg::SpirvShader* shader = stage_shaders[stage];
-    if (!shader || !shader->constant_register_map().float_count) continue;
+    const rg::SPIRVShader* shader = stage_shaders[stage];
+    if (!shader || !shader->GetConstantRegisterMap().float_count) continue;
     MappedBuffer map(queue, pipeline->float_constants[stage]);
     uint8_t* out = map.data();
-    const rg::Shader::ConstantRegisterMap& constants = shader->constant_register_map();
+    const rg::Shader::ConstantRegisterMap& constants = shader->GetConstantRegisterMap();
     uint32_t first = stage ? rg::XE_GPU_REG_SHADER_CONSTANT_256_X : rg::XE_GPU_REG_SHADER_CONSTANT_000_X;
     bool keep = !stage && (object_motion_on_ || camera_vote_on_);
     // A constant that holds the size of a resolved texture the shader samples, as the game wrote it for the guest
@@ -1135,7 +1118,7 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
     constexpr uint32_t kMaxOffsetConstants = 8;
     uint32_t offsets_first = UINT32_MAX, offsets_count = 0;
     float offsets[4 * kMaxOffsetConstants];
-    static const bool texel_offsets_on = REXCVAR_GET(native_x_renderer_texel_offset_constants);
+    static const bool texel_offsets_on = GetSettings().texel_offset_constants.Get();
     for (const Profile::TexelOffsetConstants& entry : texel_offsets_on ? texel_offset_constants_
                                                                          : std::span<const Profile::TexelOffsetConstants>()) {
       if (entry.pixel_shader != (stage == 1) || !entry.count || entry.count > kMaxOffsetConstants ||
@@ -1261,7 +1244,7 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
     textures_->BeginDraw();
   }
   for (uint32_t stage = 0; stage < 2 && !textures_kept; ++stage) {
-    const rg::SpirvShader* shader = stage_shaders[stage];
+    const rg::SPIRVShader* shader = stage_shaders[stage];
     if (!shader) continue;
     const auto& texture_bindings = shader->GetTextureBindingsAfterTranslation();
     for (size_t i = 0; i < texture_bindings.size() && i < pipeline->textures[stage].size(); ++i) {
@@ -1543,7 +1526,7 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
     struct {
       uint64_t vertex_shader;
       uint32_t vertex_address, index_address, vertex_count, index_type;
-    } key{vertex_shader->ucode_data_hash(), first_vertex_address, regs[rg::XE_GPU_REG_VGT_DMA_BASE],
+    } key{vertex_shader->GetUcodeDataHash(), first_vertex_address, regs[rg::XE_GPU_REG_VGT_DMA_BASE],
           primitives.guest_draw_vertex_count, uint32_t(primitives.index_buffer_type)};
     const uint8_t* matched = nullptr;
     uint32_t count = uint32_t(vertex_registers_.size());
@@ -1580,7 +1563,7 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
   return true;
 }
 
-void DrawPath::KeepMotionDraw(rg::SpirvShader& vertex_shader, uint64_t vertex_modification, const PipelineState& state,
+void DrawPath::KeepMotionDraw(rg::SPIRVShader& vertex_shader, uint64_t vertex_modification, const PipelineState& state,
                               const uint8_t* previous_constants, const Viewport& viewport, const Rect& scissor,
                               IBuffer* index_buffer, uint64_t index_offset, VALUE_TYPE index_type,
                               uint32_t vertex_count, const Mat4d* reprojection) {
@@ -1697,7 +1680,7 @@ uint32_t DrawPath::DrawObjectMotion(ITextureView* motion, ITextureView* depth) {
   return drawn;
 }
 
-IPipelineState* DrawPath::ChoosePipeline(Pipeline& pipeline, const PipelineState& state, rg::SpirvShader& pixel_shader,
+IPipelineState* DrawPath::ChoosePipeline(Pipeline& pipeline, const PipelineState& state, rg::SPIRVShader& pixel_shader,
                                          uint64_t pixel_modification) {
   if (pipeline.specializable < 0) return pipeline.pso;
   if (!pipeline.specializable) {
@@ -1784,24 +1767,24 @@ void DrawPath::FillSystemConstants(const DrawContext& draw) {
   uint32_t flags = 0;
   if (primitives.index_buffer_type == PIBT::kHostBuiltinForDMA || primitives.index_buffer_type == PIBT::kGuestDMA ||
       primitives.index_buffer_type == PIBT::kHostConverted) {
-    flags |= Translator::kSysFlag_ComputeOrPrimitiveVertexIndexLoad;
+    flags |= Translator::kSysFlagComputeOrPrimitiveVertexIndexLoad;
     if (draw_initiator.index_size == xenos::IndexFormat::kInt32) {
-      flags |= Translator::kSysFlag_ComputeOrPrimitiveVertexIndexLoad32Bit;
+      flags |= Translator::kSysFlagComputeOrPrimitiveVertexIndexLoad32Bit;
     }
     if (primitives.host_primitive_reset_enabled &&
         primitives.host_vertex_shader_type != rg::Shader::HostVertexShaderType::kPointListAsTriangleStrip &&
         primitives.host_vertex_shader_type != rg::Shader::HostVertexShaderType::kRectangleListAsTriangleStrip) {
-      flags |= Translator::kSysFlag_ComputeOrPrimitiveVertexIndexReset;
+      flags |= Translator::kSysFlagComputeOrPrimitiveVertexIndexReset;
     }
   }
-  if (vte_cntl.vtx_xy_fmt) flags |= Translator::kSysFlag_XYDividedByW;
-  if (vte_cntl.vtx_z_fmt) flags |= Translator::kSysFlag_ZDividedByW;
-  if (vte_cntl.vtx_w0_fmt) flags |= Translator::kSysFlag_WNotReciprocal;
-  if (draw.polygonal) flags |= Translator::kSysFlag_PrimitivePolygonal;
-  if (draw_util::IsPrimitiveLine(regs)) flags |= Translator::kSysFlag_PrimitiveLine;
-  flags |= uint32_t(regs.Get<reg::RB_SURFACE_INFO>().msaa_samples) << Translator::kSysFlag_MsaaSamples_Shift;
+  if (vte_cntl.vtx_xy_fmt) flags |= Translator::kSysFlagXYDividedByW;
+  if (vte_cntl.vtx_z_fmt) flags |= Translator::kSysFlagZDividedByW;
+  if (vte_cntl.vtx_w0_fmt) flags |= Translator::kSysFlagWNotReciprocal;
+  if (draw.polygonal) flags |= Translator::kSysFlagPrimitivePolygonal;
+  if (draw_util::IsPrimitiveLine(regs)) flags |= Translator::kSysFlagPrimitiveLine;
+  flags |= uint32_t(regs.Get<reg::RB_SURFACE_INFO>().msaa_samples) << Translator::kSysFlagMSAASamplesShift;
   if (regs.Get<reg::RB_DEPTH_INFO>().depth_format == xenos::DepthRenderTargetFormat::kD24FS8) {
-    flags |= Translator::kSysFlag_DepthFloat24;
+    flags |= Translator::kSysFlagDepthFloat24;
   }
   xenos::CompareFunction alpha_test =
       colorcontrol.alpha_test_enable ? colorcontrol.alpha_func : xenos::CompareFunction::kAlways;
@@ -1815,21 +1798,21 @@ void DrawPath::FillSystemConstants(const DrawContext& draw) {
       alpha_reference = std::max(alpha_reference, 0.5f);
     }
   }
-  flags |= uint32_t(alpha_test) << Translator::kSysFlag_AlphaPassIfLess_Shift;
+  flags |= uint32_t(alpha_test) << Translator::kSysFlagAlphaPassIfLessShift;
   // Gamma render targets are 8-bit here (targets.cpp): the shader writes gamma-encoded values.
   reg::RB_COLOR_INFO color_infos[4];
   for (uint32_t i = 0; i < 4; ++i) {
-    color_infos[i] = regs.Get<reg::RB_COLOR_INFO>(reg::RB_COLOR_INFO::rt_register_indices[i]);
+    color_infos[i] = regs.Get<reg::RB_COLOR_INFO>(reg::RB_COLOR_INFO::kRTRegisterIndices[i]);
     if (color_infos[i].color_format == xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA) {
-      flags |= Translator::kSysFlag_ConvertColor0ToGamma << i;
+      flags |= Translator::kSysFlagConvertColor0ToGamma << i;
     }
   }
   c.flags = flags;
 
-  if (flags & Translator::kSysFlag_ComputeOrPrimitiveVertexIndexLoad) {
+  if (flags & Translator::kSysFlagComputeOrPrimitiveVertexIndexLoad) {
     c.vertex_index_load_address = primitives.guest_index_base;
   }
-  c.vertex_index_reset = (flags & Translator::kSysFlag_ComputeOrPrimitiveVertexIndexReset)
+  c.vertex_index_reset = (flags & Translator::kSysFlagComputeOrPrimitiveVertexIndexReset)
                              ? regs.Get<reg::VGT_MULTI_PRIM_IB_RESET_INDX>().reset_indx
                              : 0;
   c.compute_memexport_vertex_count = 0;

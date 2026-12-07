@@ -15,7 +15,8 @@
 
 #pragma once
 
-#include <rex/graphics/primitive_processor.h>
+#include "gpu/xenos/primitive_processor.h"
+#include "sdk.h"
 
 #include <cstdint>
 #include <functional>
@@ -32,10 +33,10 @@ namespace native_x_renderer {
 
 class GuestMemory;
 
-class Primitives final : public rex::graphics::PrimitiveProcessor {
+class Primitives final : public rex::gpu::PrimitiveProcessor {
  public:
-  Primitives(const rex::graphics::RegisterFile& registers, rex::memory::Memory& memory, GuestMemory& guest_memory,
-             Diligent::IRenderDevice* device, RecordQueue& queue);
+  Primitives(const rex::xenos::RegisterFile& registers, GuestMemory& guest_memory, Diligent::IRenderDevice* device,
+             RecordQueue& queue);
   ~Primitives() override;
 
   bool Initialize();
@@ -54,7 +55,7 @@ class Primitives final : public rex::graphics::PrimitiveProcessor {
 
  protected:
   bool InitializeBuiltinIndexBuffer(size_t size_bytes, std::function<void(void*)> fill_callback) override;
-  void* RequestHostConvertedIndexBufferForCurrentFrame(rex::graphics::xenos::IndexFormat format,
+  void* RequestHostConvertedIndexBufferForCurrentFrame(rex::xenos::IndexFormat format,
                                                        uint32_t index_count, bool coalign_for_simd,
                                                        uint32_t coalignment_original_address,
                                                        size_t& backend_handle_out) override;

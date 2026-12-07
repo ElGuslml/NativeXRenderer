@@ -1,25 +1,24 @@
 // NativeXRenderer - see textures.h.
 
 #include "textures.h"
+#include "sdk.h"
+#include "internal.h"
 
 #include "guest_textures.h"
 #include "targets.h"
 
-#include <rex/cvar.h>
-#include <rex/graphics/pipeline/texture/util.h>
+#include <rex/xenos/texture.h>
 
 #include <algorithm>
 #include <cmath>
 #include <vector>
 
 // The SDK's (rex/graphics): forces anisotropic filtering for eligible textures, -1 = the game's (D44).
-REXCVAR_DECLARE(int32_t, anisotropic_override);
 
 namespace native_x_renderer {
 
 using namespace Diligent;
-namespace xenos = rex::graphics::xenos;
-namespace texture_util = rex::graphics::texture_util;
+namespace texture_util = rg::texture_util;
 
 namespace {
 
@@ -58,14 +57,14 @@ TEXTURE_ADDRESS_MODE AddressMode(xenos::ClampMode mode) {
 }
 
 // Whether a fetch reads a depth resolve's memory as k_8_8_8_8: the depth and stencil words, as bytes (D64).
-bool ReadsPackedWords(const ResolvedTexture& texture, const xenos::xe_gpu_texture_fetch_t& fetch, bool cube) {
+bool ReadsPackedWords(const ResolvedTexture& texture, const xenos::TextureFetch& fetch, bool cube) {
   auto guest_format = xenos::TextureFormat(texture.guest_format);
   return !cube && fetch.format == xenos::TextureFormat::k_8_8_8_8 &&
          (guest_format == xenos::TextureFormat::k_24_8 || guest_format == xenos::TextureFormat::k_24_8_FLOAT);
 }
 
 // Whether a fetch may read a resolved texture: of a texture, in a format a resolve writes (D70).
-bool MayReadResolve(const xenos::xe_gpu_texture_fetch_t& fetch) {
+bool MayReadResolve(const xenos::TextureFetch& fetch) {
   return fetch.type == xenos::FetchConstantType::kTexture && ResolvableFormat(uint32_t(fetch.format));
 }
 
@@ -113,7 +112,7 @@ void Textures::Count(uint8_t kind) {
   }
 }
 
-ITextureView* Textures::View(uint32_t fetch_constant, const xenos::xe_gpu_texture_fetch_t& fetch,
+ITextureView* Textures::View(uint32_t fetch_constant, const xenos::TextureFetch& fetch,
                              xenos::FetchOpDimension dimension, bool is_signed) {
   Sync();
   uint32_t dimension_index = dimension == xenos::FetchOpDimension::k3DOrStacked ? 1
@@ -135,7 +134,7 @@ ITextureView* Textures::View(uint32_t fetch_constant, const xenos::xe_gpu_textur
   return kept.value.view;
 }
 
-int32_t Textures::AnisotropicOverride() const { return REXCVAR_GET(anisotropic_override); }
+int32_t Textures::AnisotropicOverride() const { return internal::Guest().anisotropic_override(); }
 
 void Textures::Replay(const DrawRecord& record) {
   stats_.resolved += record.counts[0];
@@ -146,7 +145,7 @@ void Textures::Replay(const DrawRecord& record) {
   if (record.packed) packed_read_ = record.packed;
 }
 
-ITextureView* Textures::FindView(const xenos::xe_gpu_texture_fetch_t& fetch, uint32_t fetch_constant,
+ITextureView* Textures::FindView(const xenos::TextureFetch& fetch, uint32_t fetch_constant,
                                  xenos::FetchOpDimension dimension, bool is_signed, uint8_t& kind, bool& guest_read,
                                  uint32_t& packed_address) {
   guest_read = false;
@@ -188,7 +187,7 @@ ITextureView* Textures::FindView(const xenos::xe_gpu_texture_fetch_t& fetch, uin
   return placeholder_views_[0];
 }
 
-bool Textures::IsResolutionScaled(uint32_t fetch_constant, const xenos::xe_gpu_texture_fetch_t& fetch) {
+bool Textures::IsResolutionScaled(uint32_t fetch_constant, const xenos::TextureFetch& fetch) {
   bool flat = fetch.dimension == xenos::DataDimension::k1D || fetch.dimension == xenos::DataDimension::k2DOrStacked;
   if (!flat || !MayReadResolve(fetch)) return false;
   Sync();
@@ -200,7 +199,7 @@ bool Textures::IsResolutionScaled(uint32_t fetch_constant, const xenos::xe_gpu_t
   return kept.value;
 }
 
-const ResolvedTexture* Textures::Resolved(const xenos::xe_gpu_texture_fetch_t& fetch) {
+const ResolvedTexture* Textures::Resolved(const xenos::TextureFetch& fetch) {
   bool flat = fetch.dimension == xenos::DataDimension::k1D || fetch.dimension == xenos::DataDimension::k2DOrStacked;
   if (!flat || !MayReadResolve(fetch)) return nullptr;
   Sync();
@@ -208,7 +207,7 @@ const ResolvedTexture* Textures::Resolved(const xenos::xe_gpu_texture_fetch_t& f
   return texture && texture->ArrayView() ? texture : nullptr;
 }
 
-void Textures::HostSwizzle(uint32_t fetch_constant, const xenos::xe_gpu_texture_fetch_t& fetch, uint32_t& swizzle,
+void Textures::HostSwizzle(uint32_t fetch_constant, const xenos::TextureFetch& fetch, uint32_t& swizzle,
                            uint8_t& signs) {
   Sync();
   Kept<SwizzleFound>& kept = swizzles_[fetch_constant];
@@ -221,7 +220,7 @@ void Textures::HostSwizzle(uint32_t fetch_constant, const xenos::xe_gpu_texture_
   signs = kept.value.signs;
 }
 
-void Textures::FindSwizzle(uint32_t fetch_constant, const xenos::xe_gpu_texture_fetch_t& fetch, uint32_t& swizzle,
+void Textures::FindSwizzle(uint32_t fetch_constant, const xenos::TextureFetch& fetch, uint32_t& swizzle,
                            uint8_t& signs) const {
   bool flat = fetch.dimension == xenos::DataDimension::k1D || fetch.dimension == xenos::DataDimension::k2DOrStacked;
   bool cube = fetch.dimension == xenos::DataDimension::kCube;
@@ -235,19 +234,19 @@ void Textures::FindSwizzle(uint32_t fetch_constant, const xenos::xe_gpu_texture_
           case TEX_FORMAT_R16_UNORM:
           case TEX_FORMAT_R16_FLOAT:
           case TEX_FORMAT_R32_FLOAT:
-            host_format_swizzle = xenos::XE_GPU_TEXTURE_SWIZZLE_RRRR;
+            host_format_swizzle = xenos::REXGPU_SWIZZLE_RRRR;
             break;
           case TEX_FORMAT_RG8_UNORM:
           case TEX_FORMAT_RG16_UNORM:
           case TEX_FORMAT_RG16_FLOAT:
           case TEX_FORMAT_RG32_FLOAT:
-            host_format_swizzle = xenos::XE_GPU_TEXTURE_SWIZZLE_RGGG;
+            host_format_swizzle = xenos::REXGPU_SWIZZLE_RGGG;
             break;
           default:
-            host_format_swizzle = xenos::XE_GPU_TEXTURE_SWIZZLE_RGBA;
+            host_format_swizzle = xenos::REXGPU_SWIZZLE_RGBA;
             break;
         }
-        swizzle = rex::graphics::TextureCache::GuestToHostSwizzle(fetch.swizzle, host_format_swizzle);
+        swizzle = rex::gpu::TextureCache::GuestToHostSwizzle(fetch.swizzle, host_format_swizzle);
         signs = texture_util::SwizzleSigns(fetch);
         return;
       }
@@ -257,15 +256,15 @@ void Textures::FindSwizzle(uint32_t fetch_constant, const xenos::xe_gpu_texture_
   signs = guest_->GetActiveTextureSwizzledSigns(fetch_constant);
 }
 
-ISampler* Textures::Sampler(const xenos::xe_gpu_texture_fetch_t& fetch,
-                            const rex::graphics::SpirvShader::SamplerBinding& binding, float lod_bias) {
+ISampler* Textures::Sampler(const xenos::TextureFetch& fetch,
+                            const rex::gpu::SPIRVShader::SamplerBinding& binding, float lod_bias) {
   bool point = ReadsPacked(binding.fetch_constant, fetch);
   std::array<uint32_t, 9> key;
   std::memcpy(key.data(), &fetch, sizeof(fetch));
   key[6] = uint32_t(binding.fetch_constant) | uint32_t(binding.mag_filter) << 5 | uint32_t(binding.min_filter) << 7 |
            uint32_t(binding.mip_filter) << 9 | uint32_t(binding.aniso_filter) << 11 | uint32_t(point) << 14;
   std::memcpy(&key[7], &lod_bias, sizeof(lod_bias));
-  key[8] = uint32_t(REXCVAR_GET(anisotropic_override));
+  key[8] = uint32_t(internal::Guest().anisotropic_override());
   SamplerKept& kept = samplers_kept_[(key[6] * UINT32_C(0x9E3779B1)) >> 25];
   if (!kept.sampler || kept.key != key) {
     kept.sampler = FindSampler(fetch, binding, lod_bias, point);
@@ -277,7 +276,7 @@ ISampler* Textures::Sampler(const xenos::xe_gpu_texture_fetch_t& fetch,
 // A depth resolve's words (D64) filtered between texels would mix the bytes of different depths. On the console a
 // game reads them at its texels' centers; at another scale those fall between the host's texels, and Guitar Hero 5's
 // depth restored from them (D113) had bands of wrong depth: the nearest texel is taken instead.
-bool Textures::ReadsPacked(uint32_t fetch_constant, const xenos::xe_gpu_texture_fetch_t& fetch) {
+bool Textures::ReadsPacked(uint32_t fetch_constant, const xenos::TextureFetch& fetch) {
   if (fetch.format != xenos::TextureFormat::k_8_8_8_8 || fetch.dimension != xenos::DataDimension::k2DOrStacked ||
       !MayReadResolve(fetch)) {
     return false;
@@ -291,8 +290,8 @@ bool Textures::ReadsPacked(uint32_t fetch_constant, const xenos::xe_gpu_texture_
   return kept.value;
 }
 
-ISampler* Textures::FindSampler(const xenos::xe_gpu_texture_fetch_t& fetch,
-                                const rex::graphics::SpirvShader::SamplerBinding& binding, float lod_bias, bool point) {
+ISampler* Textures::FindSampler(const xenos::TextureFetch& fetch,
+                                const rex::gpu::SPIRVShader::SamplerBinding& binding, float lod_bias, bool point) {
   // As the SDK's texture caches derive it (GetSamplerParameters), without the host format checks.
   xenos::ClampMode clamp_x, clamp_y, clamp_z;
   texture_util::GetClampModesForDimension(fetch, clamp_x, clamp_y, clamp_z);
@@ -314,16 +313,16 @@ ISampler* Textures::FindSampler(const xenos::xe_gpu_texture_fetch_t& fetch,
   bool base_map = mip == xenos::TextureFilter::kBaseMap;
   // anisotropic_override as the SDK's texture caches apply it (D44): to textures with mips, linear
   // filtering and no base map.
-  int32_t forced = REXCVAR_GET(anisotropic_override);
+  int32_t forced = internal::Guest().anisotropic_override();
   if (forced > -1 && forced < 6 && mip_max_level > mip_min_level && !base_map &&
       mag == xenos::TextureFilter::kLinear && min == xenos::TextureFilter::kLinear &&
       (mip == xenos::TextureFilter::kPoint || mip == xenos::TextureFilter::kLinear)) {
     aniso = xenos::AnisoFilter(forced);
   }
-  aniso = std::min(aniso, xenos::AnisoFilter::kMax_16_1);
+  aniso = std::min(aniso, xenos::AnisoFilter::kMax161);
   // At most what the device supports (16x on desktop GPUs). kMax_1_1 is 1x, each level doubles it.
   uint32_t supported = std::max<uint32_t>(device_->GetAdapterInfo().Sampler.MaxAnisotropy, 1);
-  while (aniso > xenos::AnisoFilter::kMax_1_1 && (1u << (uint32_t(aniso) - 1)) > supported) {
+  while (aniso > xenos::AnisoFilter::kMax11 && (1u << (uint32_t(aniso) - 1)) > supported) {
     aniso = xenos::AnisoFilter(uint32_t(aniso) - 1);
   }
   xenos::BorderColor border = fetch.border_color;
@@ -338,7 +337,7 @@ ISampler* Textures::FindSampler(const xenos::xe_gpu_texture_fetch_t& fetch,
   desc.Name = "NativeXRenderer sampler";
   if (aniso != xenos::AnisoFilter::kDisabled) {
     desc.MinFilter = desc.MagFilter = desc.MipFilter = FILTER_TYPE_ANISOTROPIC;
-    desc.MaxAnisotropy = 1u << (uint32_t(aniso) - uint32_t(xenos::AnisoFilter::kMax_1_1));
+    desc.MaxAnisotropy = 1u << (uint32_t(aniso) - uint32_t(xenos::AnisoFilter::kMax11));
   } else {
     desc.MagFilter = mag == xenos::TextureFilter::kLinear ? FILTER_TYPE_LINEAR : FILTER_TYPE_POINT;
     desc.MinFilter = min == xenos::TextureFilter::kLinear ? FILTER_TYPE_LINEAR : FILTER_TYPE_POINT;

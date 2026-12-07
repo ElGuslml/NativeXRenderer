@@ -1,11 +1,12 @@
 // NativeXRenderer - see texture_replacements.h.
 
 #include "texture_replacements.h"
+#include "settings.h"
 
 #include <native_x_renderer/native_x_renderer.h>
-#include <rex/cvar.h>
-#include <rex/filesystem.h>
-#include <rex/logging.h>
+#include <rex/platform/file.h>
+#include <rex/string/text.h>
+#include <rex/logging/log_category.h>
 
 #include <algorithm>
 #include <cctype>
@@ -25,16 +26,6 @@
 #define STBI_NO_STDIO
 #include "stb_image.h"
 
-REXCVAR_DEFINE_STRING(native_x_renderer_texture_replacements, "", "NativeXRenderer",
-                      "A folder of images that replace the game's textures (D176): each named by the hash "
-                      "native_x_renderer_texture_log gives (16 hexadecimal digits, then anything), .png, .jpg, .jpeg, "
-                      ".bmp or .tga, subfolders too; relative to the game's executable. Empty: none");
-REXCVAR_DEFINE_BOOL(native_x_renderer_texture_log, false, "NativeXRenderer",
-                    "Log each texture the first time it loads: the hash of its base level that names a replacement "
-                    "image (D176), its format, size and levels");
-REXCVAR_DEFINE_BOOL(native_x_renderer_texture_dump, false, "NativeXRenderer",
-                    "Write each 2D DXT1, DXT3, DXT5 or 8_8_8_8 texture's base level the first time it loads, as a DDS "
-                    "file named by its hash in texture_dump next to the executable (D176)");
 
 namespace native_x_renderer {
 
@@ -246,10 +237,10 @@ TextureReplacements::~TextureReplacements() {
 
 bool TextureReplacements::Initialize(IRenderDevice* device) {
   device_ = device;
-  const std::string setting = REXCVAR_GET(native_x_renderer_texture_replacements);
+  const std::string setting = GetSettings().texture_replacements.Get();
   if (setting.empty()) return false;
   std::filesystem::path folder = std::filesystem::u8path(setting);
-  if (folder.is_relative()) folder = rex::filesystem::GetExecutableFolder() / folder;
+  if (folder.is_relative()) folder = rex::platform::GetExecutableFolder() / folder;
   std::error_code error;
   if (!std::filesystem::is_directory(folder, error)) {
     REXLOG_INFO("[native_x_renderer] texture replacements: no folder {}", folder.string());
@@ -300,7 +291,7 @@ void TextureReplacements::DecodeFolder(std::vector<std::pair<uint64_t, std::file
 
 bool TextureReplacements::Make(uint64_t hash, const Decoded& decoded, Replacement& replacement) {
   TextureDesc desc;
-  const std::string name = fmt::format("NativeXRenderer replacement {:016X}", hash);
+  const std::string name = std::format("NativeXRenderer replacement {:016X}", hash);
   desc.Name = name.c_str();
   desc.Type = RESOURCE_DIM_TEX_2D_ARRAY;  // what a 1D or 2D binding samples, as the guest textures
   desc.Width = decoded.width;

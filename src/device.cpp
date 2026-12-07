@@ -1,14 +1,16 @@
 // NativeXRenderer - see device.h.
 
 #include "device.h"
+#include "settings.h"
 
 #include "machine.h"
 #include "queries.h"
 
-#include <rex/cvar.h>
-#include <rex/logging.h>
+#include <rex/gpu/graphics_system.h>
+#include <rex/logging/log_category.h>
+#include <rex/module.h>
 
-#include <fmt/format.h>
+#include <format>
 
 #include <algorithm>
 #include <chrono>
@@ -40,34 +42,10 @@
 #include <windows.h>
 #endif
 
-REXCVAR_DEFINE_STRING(native_x_renderer_present_mode, "", "NativeXRenderer",
-                      "How frames reach the screen (D106, D107): empty = MAILBOX (no tearing, no wait for the "
-                      "display), else IMMEDIATE (tearing); \"vsync\" = FIFO, each frame shown once, never torn; "
-                      "\"mailbox\" = MAILBOX, else FIFO; \"immediate\" = IMMEDIATE (tearing, or a variable refresh "
-                      "rate display following the game), else MAILBOX. FIFO where the driver offers none of them");
 
-REXCVAR_DEFINE_STRING(native_x_renderer_window_present_mode, "vsync", "NativeXRenderer",
-                      "With V-Sync (native_x_renderer_present_mode \"vsync\") in a window that does not cover its "
-                      "display (D182): \"vsync\" = FIFO as everywhere else; \"mailbox\" or \"immediate\" = that "
-                      "mode there, and the display queue drain (D172) not acting. Such a window is on a display plane "
-                      "or, with something animating the desktop behind it, composed by Windows, where FIFO held "
-                      "frames back. Borderless and full screen keep FIFO");
 
-REXCVAR_DEFINE_BOOL(native_x_renderer_dynamic_rendering, true, "NativeXRenderer",
-                    "Draw with Vulkan's dynamic rendering (VK_KHR_dynamic_rendering, core in 1.3) where the device has "
-                    "it, without render pass objects (D130): a pipeline names its targets' formats only, the first "
-                    "step to pipelines linked from parts. False: DiligentCore's render passes, as before. Read at "
-                    "startup");
 
-REXCVAR_DEFINE_STRING(native_x_renderer_pipeline_library, "auto", "NativeXRenderer",
-                      "Game pipelines linked from parts (Vulkan's graphics pipeline libraries, D132): a draw whose "
-                      "pipeline is new gets one linked from parts in microseconds, and the whole pipeline, compiled "
-                      "behind it, replaces it. auto = on an NVIDIA GPU (an AMD one lost its device with it in King Kong "
-                      "Recompiled), on, off. Needs dynamic rendering (D130) and the resource signature (D131). Read at "
-                      "startup")
-    .allowed({"auto", "on", "off"});
 
-REXCVAR_DECLARE(bool, native_x_renderer_gpu_passes);
 
 namespace native_x_renderer {
 
@@ -264,12 +242,12 @@ void LogMachine(VkPhysicalDevice physical) {
   VkPhysicalDeviceProperties properties{};
   get_properties(physical, &properties);
   // The driver's own version string (Vulkan 1.2's driver properties): "566.36" where driverVersion packs it its way.
-  std::string driver = fmt::format("driver version {:#x}", properties.driverVersion);
+  std::string driver = std::format("driver version {:#x}", properties.driverVersion);
   if (get_properties2 && properties.apiVersion >= VK_API_VERSION_1_2) {
     VkPhysicalDeviceDriverProperties driver_properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
     VkPhysicalDeviceProperties2 properties2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &driver_properties};
     get_properties2(physical, &properties2);
-    driver = fmt::format("driver {} {} ({:#x})", driver_properties.driverName, driver_properties.driverInfo,
+    driver = std::format("driver {} {} ({:#x})", driver_properties.driverName, driver_properties.driverInfo,
                          properties.driverVersion);
   }
   VkPhysicalDeviceMemoryProperties memory{};
@@ -284,7 +262,7 @@ void LogMachine(VkPhysicalDevice physical) {
       }
     }
     const bool local = memory.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT;
-    heaps += fmt::format("{}{} MB {}{}", h ? ", " : "", memory.memoryHeaps[h].size >> 20,
+    heaps += std::format("{}{} MB {}{}", h ? ", " : "", memory.memoryHeaps[h].size >> 20,
                          local ? "device-local" : "system", local && host_visible ? " (host-visible)" : "");
   }
   VkPhysicalDeviceFeatures features{};
@@ -332,11 +310,12 @@ bool Device::Create(void* native_window, bool half_precision, uint32_t compile_t
 
   EngineVkCreateInfo create_info;
   create_info.EnableValidation = false;
-  // D141: the player's GPU (the SDK's gpu_adapter, "VVVV:DDDD", its PCI IDs; read by name, so an SDK without it
-  // leaves DiligentCore's choice: discrete, then integrated).
+  // D141: the player's GPU (the SDK's gpu.adapter, "VVVV:DDDD", its PCI IDs; empty leaves DiligentCore's choice:
+  // discrete, then integrated).
   uint32_t chosen_vendor = 0, chosen_device = 0;
   {
-    const std::string chosen = rex::cvar::Query<std::string>("gpu_adapter");
+    std::string chosen;
+    if (auto* graphics = REX_INTERFACE(rex::gpu::IGraphicsSystem)) chosen = graphics->GetSettings().adapter.Get();
     unsigned vendor = 0, device = 0;
     char rest = 0;
     if (!chosen.empty() && std::sscanf(chosen.c_str(), "%x:%x%c", &vendor, &device, &rest) == 2 && vendor) {
@@ -349,7 +328,7 @@ bool Device::Create(void* native_window, bool half_precision, uint32_t compile_t
           create_info.AdapterId = i;
           chosen_vendor = vendor;
           chosen_device = device;
-          REXLOG_INFO("[native_x_renderer] gpu_adapter {:04X}:{:04X}: {}", vendor, device, adapters[i].Description);
+          REXLOG_INFO("[native_x_renderer] gpu.adapter {:04X}:{:04X}: {}", vendor, device, adapters[i].Description);
           break;
         }
       }
@@ -370,7 +349,7 @@ bool Device::Create(void* native_window, bool half_precision, uint32_t compile_t
   create_info.QueryPoolSizes[QUERY_TYPE_OCCLUSION] = OcclusionQueries::kPoolSize;  // the guest's (D62)
   create_info.Features.DurationQueries = DEVICE_FEATURE_STATE_OPTIONAL;  // GPU time per frame, for the log
   // GPU time per pass, for measuring (renderer.cpp's PassTimer): up to 384 timestamps a frame, 4 frames read late.
-  if (REXCVAR_GET(native_x_renderer_gpu_passes)) {
+  if (GetSettings().gpu_passes.Get()) {
     create_info.Features.TimestampQueries = DEVICE_FEATURE_STATE_OPTIONAL;
     create_info.QueryPoolSizes[QUERY_TYPE_TIMESTAMP] = 4096;
   }
@@ -380,7 +359,7 @@ bool Device::Create(void* native_window, bool half_precision, uint32_t compile_t
   if (half_precision) create_info.Features.ShaderFloat16 = DEVICE_FEATURE_STATE_OPTIONAL;
   create_info.NumAsyncShaderCompilationThreads = compile_threads ? compile_threads : 4;
   // D130: no render pass or framebuffer objects; DiligentCore begins and ends rendering itself (vkCmdBeginRendering).
-  if (REXCVAR_GET(native_x_renderer_dynamic_rendering)) {
+  if (GetSettings().dynamic_rendering.Get()) {
     create_info.FeaturesVk.DynamicRendering = DEVICE_FEATURE_STATE_OPTIONAL;
   }
   // D132: the two extensions and the feature, asked for only where the GPU has them (DiligentCore fails a device whose
@@ -390,11 +369,11 @@ bool Device::Create(void* native_window, bool half_precision, uint32_t compile_t
   VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT library_features{
       VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT};
   library_features.graphicsPipelineLibrary = VK_TRUE;
-  const std::string& library_mode = REXCVAR_GET(native_x_renderer_pipeline_library);
+  const std::string& library_mode = GetSettings().pipeline_library.Get();
   std::string library_reason = "native_x_renderer_pipeline_library off";
   bool library = false;
   if (library_mode != "off") {
-    if (!REXCVAR_GET(native_x_renderer_dynamic_rendering)) {
+    if (!GetSettings().dynamic_rendering.Get()) {
       library_reason = "dynamic rendering off (D130)";
     } else {
       library = PipelineLibrarySupported(library_mode == "auto", chosen_vendor, chosen_device, library_reason);
@@ -458,7 +437,7 @@ bool Device::Create(void* native_window, bool half_precision, uint32_t compile_t
                 device_fault_ ? "on" : "off (the GPU or driver lacks it)");
     REXLOG_INFO("[native_x_renderer] drawing with {} (D130)",
                 dynamic_rendering_ ? "dynamic rendering"
-                : REXCVAR_GET(native_x_renderer_dynamic_rendering) ? "render passes: the device has no dynamic rendering"
+                : GetSettings().dynamic_rendering.Get() ? "render passes: the device has no dynamic rendering"
                                                                    : "render passes (native_x_renderer_dynamic_rendering off)");
 #ifdef _WIN32
     // D134: the draws' viewports are kept within it (draw.cpp).
@@ -655,7 +634,7 @@ bool Device::WindowCoversDisplay() {
 }
 
 void Device::ApplyPresentMode() {
-  std::string mode = force_vsync_ ? std::string("vsync") : REXCVAR_GET(native_x_renderer_present_mode);
+  std::string mode = force_vsync_ ? std::string("vsync") : GetSettings().present_mode.Get();
   // D182: V-Sync in a window that does not cover its display. Such a window is on a display plane, or composed by
   // Windows when something animates the desktop behind it (PresentMon: "Composed: Flip"); the compositor already shows
   // one whole picture a refresh, and FIFO in front of it had a second stable phase, one image held a refresh longer
@@ -669,7 +648,7 @@ void Device::ApplyPresentMode() {
       covers_display_ = WindowCoversDisplay();
       cover_check_ = kCoverCheck;
     }
-    const std::string& window_mode = REXCVAR_GET(native_x_renderer_window_present_mode);
+    const std::string& window_mode = GetSettings().window_present_mode.Get();
     if (!covers_display_ && (window_mode == "mailbox" || window_mode == "immediate")) {
       mode = window_mode;
       in_window = true;

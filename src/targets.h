@@ -36,6 +36,9 @@
 
 #pragma once
 
+#include <rex/guest.h>
+#include <rex/utility.h>
+
 #include <native_x_renderer/native_x_renderer.h>
 
 #include <array>
@@ -322,7 +325,16 @@ class ResolvedTextures {
   uint64_t generation_ = 1;
   uint64_t frame_ = 0;
   GuestMemory* memory_ = nullptr;
-  void* watch_ = nullptr;
+  // The guest memory's write listener (the SDK's write watch, D195), and its registration.
+  struct Listener final : rex::IPhysicalWriteListener {
+    ResolvedTextures* self = nullptr;
+    rex::PhysicalRange OnPhysicalWrite(rex::PhysicalRange range, bool exact) override {
+      auto kept = OnMemoryInvalidated(self, range.address, range.length, exact);
+      return {kept.first, kept.second};
+    }
+  };
+  Listener listener_;
+  rex::ScopeGuard watch_;
   std::mutex pending_mutex_;
   struct Range {
     uint32_t first, last;

@@ -14,8 +14,12 @@
 
 #pragma once
 
-#include <rex/graphics/pipeline/shader/spirv.h>
-#include <rex/graphics/xenos.h>
+#include "gpu/xenos/pipeline/shader/spirv.h"
+#include "sdk.h"
+#include <rex/xenos/format.h>
+#include <rex/xenos/fetch.h>
+#include <rex/xenos/state.h>
+#include <rex/xenos/packet.h>
 
 #include <array>
 #include <cstdint>
@@ -42,24 +46,24 @@ class Textures {
 
   // The view a texture binding samples, never null. The guest textures must have been requested for the
   // draw (GuestTextures::RequestTextures).
-  Diligent::ITextureView* View(uint32_t fetch_constant, const rex::graphics::xenos::xe_gpu_texture_fetch_t& fetch,
-                               rex::graphics::xenos::FetchOpDimension dimension, bool is_signed);
+  Diligent::ITextureView* View(uint32_t fetch_constant, const rex::xenos::TextureFetch& fetch,
+                               rex::xenos::FetchOpDimension dimension, bool is_signed);
   // The swizzle and the signs the shader applies (system constants texture_swizzles and
   // texture_swizzled_signs), for the view View binds: the texture cache's, or for a resolved texture the
   // guest swizzle on its host format, whose missing components repeat the last one as on the guest (one
   // component: RRRR, two: RGGG).
-  void HostSwizzle(uint32_t fetch_constant, const rex::graphics::xenos::xe_gpu_texture_fetch_t& fetch,
+  void HostSwizzle(uint32_t fetch_constant, const rex::xenos::TextureFetch& fetch,
                    uint32_t& swizzle, uint8_t& signs);
   // Whether View binds a resolve result at the render scale (or the shadow scale, D92) for this fetch constant: the
   // translated shaders revert the render scale in texel offsets and weights of those (system constant
   // textures_resolution_scaled). Not a native one, at scale 1 (D127).
-  bool IsResolutionScaled(uint32_t fetch_constant, const rex::graphics::xenos::xe_gpu_texture_fetch_t& fetch);
+  bool IsResolutionScaled(uint32_t fetch_constant, const rex::xenos::TextureFetch& fetch);
   // The resolve result View binds for a 2D or stacked texture, or null: its host and guest sizes (D93).
-  const ResolvedTexture* Resolved(const rex::graphics::xenos::xe_gpu_texture_fetch_t& fetch);
+  const ResolvedTexture* Resolved(const rex::xenos::TextureFetch& fetch);
   // The sampler for a sampler binding of the fetch constant, never null. `lod_bias`: added to the mip level
   // (the reduced scale's, D49).
-  Diligent::ISampler* Sampler(const rex::graphics::xenos::xe_gpu_texture_fetch_t& fetch,
-                              const rex::graphics::SpirvShader::SamplerBinding& binding, float lod_bias = 0.0f);
+  Diligent::ISampler* Sampler(const rex::xenos::TextureFetch& fetch,
+                              const rex::gpu::SPIRVShader::SamplerBinding& binding, float lod_bias = 0.0f);
   struct Stats {
     uint32_t resolved = 0, guest = 0, placeholders = 0;
     uint32_t other_dimension = 0;  // placeholders for the binding of the other dimension (GuestTextures::GetView)
@@ -104,16 +108,16 @@ class Textures {
 
  private:
   // The look-ups themselves.
-  Diligent::ITextureView* FindView(const rex::graphics::xenos::xe_gpu_texture_fetch_t& fetch, uint32_t fetch_constant,
-                                   rex::graphics::xenos::FetchOpDimension dimension, bool is_signed, uint8_t& kind,
+  Diligent::ITextureView* FindView(const rex::xenos::TextureFetch& fetch, uint32_t fetch_constant,
+                                   rex::xenos::FetchOpDimension dimension, bool is_signed, uint8_t& kind,
                                    bool& guest_read, uint32_t& packed_address);
-  void FindSwizzle(uint32_t fetch_constant, const rex::graphics::xenos::xe_gpu_texture_fetch_t& fetch,
+  void FindSwizzle(uint32_t fetch_constant, const rex::xenos::TextureFetch& fetch,
                    uint32_t& swizzle, uint8_t& signs) const;
-  Diligent::ISampler* FindSampler(const rex::graphics::xenos::xe_gpu_texture_fetch_t& fetch,
-                                  const rex::graphics::SpirvShader::SamplerBinding& binding, float lod_bias,
+  Diligent::ISampler* FindSampler(const rex::xenos::TextureFetch& fetch,
+                                  const rex::gpu::SPIRVShader::SamplerBinding& binding, float lod_bias,
                                   bool point);
   // Whether the fetch reads a depth resolve's words as k_8_8_8_8 (D64): sampled at the nearest texel (D113).
-  bool ReadsPacked(uint32_t fetch_constant, const rex::graphics::xenos::xe_gpu_texture_fetch_t& fetch);
+  bool ReadsPacked(uint32_t fetch_constant, const rex::xenos::TextureFetch& fetch);
   // The resolved textures' queued invalidations applied, and a new generation of kept look-ups when the
   // resolved textures or the guest texture bindings changed.
   void Sync();
@@ -123,10 +127,10 @@ class Textures {
     std::array<uint32_t, 6> fetch{};
     uint64_t generation = 0;
     T value{};
-    bool Matches(const rex::graphics::xenos::xe_gpu_texture_fetch_t& f, uint64_t g) const {
+    bool Matches(const rex::xenos::TextureFetch& f, uint64_t g) const {
       return generation == g && !std::memcmp(fetch.data(), &f, sizeof(fetch));
     }
-    void Keep(const rex::graphics::xenos::xe_gpu_texture_fetch_t& f, uint64_t g, const T& v) {
+    void Keep(const rex::xenos::TextureFetch& f, uint64_t g, const T& v) {
       std::memcpy(fetch.data(), &f, sizeof(fetch));
       generation = g;
       value = v;

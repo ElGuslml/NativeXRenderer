@@ -2,7 +2,7 @@
 
 #include "glsl.h"
 
-#include <rex/logging.h>
+#include <rex/logging/log_category.h>
 
 #include <SPIRV/GlslangToSpv.h>
 #include <StandAlone/ResourceLimits.h>

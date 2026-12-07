@@ -16,18 +16,19 @@
 // tracker, so a clean report also means the renderer draws with the right state.
 
 #include "observer.h"
+#include "settings.h"
 
 #include "internal.h"
 #include "state.h"
 
-#include <rex/cvar.h>
-#include <rex/graphics/pipeline/shader/shader.h>
+#include "gpu/xenos/pipeline/shader/shader.h"
 #include <rex/hash.h>
-#include <rex/logging.h>
-#include <rex/system/interfaces/graphics.h>
-#include <rex/ui/keybinds.h>
+#include <rex/logging/log_category.h>
 
-#include <fmt/format.h>
+#include <xxhash.h>
+#include "gpu_hooks.h"
+
+#include <format>
 
 #include <algorithm>
 #include <array>
@@ -42,18 +43,12 @@
 #include <unordered_map>
 #include <vector>
 
-REXCVAR_DEFINE_BOOL(native_x_renderer_verify, false, "NativeXRenderer",
-                    "Observer: the verify key (or native_x_renderer_verify_at) compares the GPU state of every "
-                    "draw with the D3D device's, through the SDK's draw observer");
-REXCVAR_DEFINE_INT32(native_x_renderer_verify_frames, 1, "NativeXRenderer", "Observer: how many frames one verification covers");
-REXCVAR_DEFINE_INT32(native_x_renderer_verify_at, 0, "NativeXRenderer",
-                     "Observer: verify from the frame with this number without pressing the key (0 = off)");
 
 namespace native_x_renderer::observer {
 namespace {
 
 using namespace internal;
-using ConstantMap = rex::graphics::Shader::ConstantRegisterMap;
+using ConstantMap = rex::gpu::Shader::ConstantRegisterMap;
 
 // Xenos register file.
 constexpr uint32_t kFloatConstants = 0x4000;  // 512 vec4, the VS and PS windows set by SQ_VS/PS_CONST
@@ -81,9 +76,9 @@ struct RegisterNameEntry {
   const char* name;
 };
 constexpr RegisterNameEntry kRegisterNames[] = {
-#define XE_GPU_REGISTER(index, type, name) {index, #name},
-#include <rex/graphics/register_table.inc>
-#undef XE_GPU_REGISTER
+#define REXGPU_REGISTER(index, type, name) {index, #name},
+#include <rex/xenos/register_table.inc>
+#undef REXGPU_REGISTER
 };
 
 std::string RegisterName(uint32_t reg) {
@@ -93,7 +88,7 @@ std::string RegisterName(uint32_t reg) {
     return m;
   }();
   auto it = names.find(reg);
-  return it != names.end() ? fmt::format("{}({:04X})", it->second, reg) : fmt::format("{:04X}", reg);
+  return it != names.end() ? std::format("{}({:04X})", it->second, reg) : std::format("{:04X}", reg);
 }
 
 struct Snapshot {
@@ -146,7 +141,7 @@ enum class State { kIdle, kCapturing, kWaiting };
 enum class GpuPhase { kBefore, kInside, kAfter };
 
 const Profile* g_profile = nullptr;
-rex::system::IGraphicsSystem* g_graphics = nullptr;
+GpuHooks* g_graphics = nullptr;
 std::atomic<bool> g_requested{false};
 
 // Everything below is guarded by g_mutex: the render thread writes snapshots, the GPU thread reads them.
@@ -215,7 +210,7 @@ bool Bit32(const uint32_t* bits, uint32_t i) { return (bits[i / 32] >> (i % 32))
 // GPU side.
 
 // GPU thread, with g_mutex held.
-void Compare(Snapshot& s, const rex::system::GpuDrawInfo& info) {
+void Compare(Snapshot& s, const GpuDrawInfo& info) {
   const uint32_t* r = info.registers;
   std::string first_problem;
   auto note = [&](const std::string& what) {
@@ -230,7 +225,7 @@ void Compare(Snapshot& s, const rex::system::GpuDrawInfo& info) {
       if (IsIgnoredRegister(reg)) continue;
       if (s.registers[k] != r[reg]) {
         Record(g_register_mismatch, reg, s.registers[k], r[reg], s.sequence);
-        note(fmt::format("{} cpu={:#x} gpu={:#x}", RegisterName(reg), s.registers[k], r[reg]));
+        note(std::format("{} cpu={:#x} gpu={:#x}", RegisterName(reg), s.registers[k], r[reg]));
       }
     }
   }
@@ -246,7 +241,7 @@ void Compare(Snapshot& s, const rex::system::GpuDrawInfo& info) {
         uint32_t dw = 2 * i + j;
         if (s.fetch[dw] != r[kFetchConstants + dw]) {
           Record(g_vertex_fetch_mismatch, i, s.fetch[dw], r[kFetchConstants + dw], s.sequence);
-          note(fmt::format("vertex fetch {} dword {} cpu={:#x} gpu={:#x}", i, j, s.fetch[dw], r[kFetchConstants + dw]));
+          note(std::format("vertex fetch {} dword {} cpu={:#x} gpu={:#x}", i, j, s.fetch[dw], r[kFetchConstants + dw]));
         }
       }
     }
@@ -277,7 +272,7 @@ void Compare(Snapshot& s, const rex::system::GpuDrawInfo& info) {
         uint32_t cpu = s.alu[4 * vec4 + j], gpu = r[kFloatConstants + 4 * vec4 + j];
         if (cpu != gpu) {
           Record(stats, c, cpu, gpu, s.sequence);
-          note(fmt::format("{} c{}.{} cpu={:#x} gpu={:#x}", stage, c, "xyzw"[j], cpu, gpu));
+          note(std::format("{} c{}.{} cpu={:#x} gpu={:#x}", stage, c, "xyzw"[j], cpu, gpu));
           break;
         }
       }
@@ -294,14 +289,14 @@ void Compare(Snapshot& s, const rex::system::GpuDrawInfo& info) {
       uint32_t cpu = (s.bool_loop[b / 32] >> (b % 32)) & 1, gpu = (r[kBoolConstants + b / 32] >> (b % 32)) & 1;
       if (cpu != gpu) {
         Record(g_bool_mismatch, b, cpu, gpu, s.sequence);
-        note(fmt::format("bool {} cpu={} gpu={}", b, cpu, gpu));
+        note(std::format("bool {} cpu={} gpu={}", b, cpu, gpu));
       }
     }
     for (uint32_t l = 0; l < 32; ++l) {
       if (!((map->loop_bitmap >> l) & 1)) continue;
       if (s.bool_loop[8 + l] != r[kLoopConstants + l]) {
         Record(g_loop_mismatch, l, s.bool_loop[8 + l], r[kLoopConstants + l], s.sequence);
-        note(fmt::format("loop {} cpu={:#x} gpu={:#x}", l, s.bool_loop[8 + l], r[kLoopConstants + l]));
+        note(std::format("loop {} cpu={:#x} gpu={:#x}", l, s.bool_loop[8 + l], r[kLoopConstants + l]));
       }
     }
   }
@@ -314,7 +309,7 @@ void Compare(Snapshot& s, const rex::system::GpuDrawInfo& info) {
     ++m.count;
     if (s.program_immediate[t]) ++m.immediate;
     if (m.pairs.size() < 8) m.pairs.emplace(s.programs[t], gpu_programs[t]);
-    note(fmt::format("{} program cpu={:016x}{} gpu={:016x}", t ? "pixel" : "vertex", s.programs[t],
+    note(std::format("{} program cpu={:016x}{} gpu={:016x}", t ? "pixel" : "vertex", s.programs[t],
                      s.program_immediate[t] ? " (inline)" : "", gpu_programs[t]));
   }
 
@@ -327,7 +322,7 @@ void Compare(Snapshot& s, const rex::system::GpuDrawInfo& info) {
     if (first_problem.empty()) {
       ++g_draws_clean;
     } else if (g_examples.size() < 24) {
-      g_examples.push_back(fmt::format("#{} {} (frame {}{}) vs={:016x} ps={:016x}: {}", s.sequence, CallName(s.call),
+      g_examples.push_back(std::format("#{} {} (frame {}{}) vs={:016x} ps={:016x}: {}", s.sequence, CallName(s.call),
                                        s.frame, s.scan_truncated ? ", packets not fully read" : "",
                                        info.vertex_shader_hash, info.pixel_shader_hash, first_problem));
     }
@@ -359,7 +354,7 @@ void AddToWindow(uint32_t begin, uint32_t end) {
   g_region_high = std::max(g_region_high, end + kRegionMargin);
 }
 
-void OnGpuDraw(void* /*user*/, const rex::system::GpuDrawInfo& info) {
+void OnGpuDraw(void* /*user*/, const GpuDrawInfo& info) {
   std::lock_guard lock(g_mutex);
   if (g_state == State::kIdle) return;
   uint32_t address = info.packet_address;
@@ -425,10 +420,10 @@ std::string Top(const std::map<uint32_t, MismatchStat>& stats, size_t limit,
   std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.second.count > b.second.count; });
   std::string out;
   for (size_t i = 0; i < v.size() && i < limit; ++i) {
-    out += fmt::format("\n    {} x{} (e.g. #{} cpu={:#x} gpu={:#x})", name(v[i].first), v[i].second.count,
+    out += std::format("\n    {} x{} (e.g. #{} cpu={:#x} gpu={:#x})", name(v[i].first), v[i].second.count,
                        v[i].second.example_sequence, v[i].second.example_cpu, v[i].second.example_gpu);
   }
-  if (v.size() > limit) out += fmt::format("\n    ... {} more", v.size() - limit);
+  if (v.size() > limit) out += std::format("\n    ... {} more", v.size() - limit);
   return out.empty() ? " none" : out;
 }
 
@@ -442,20 +437,20 @@ void Report() {
     ++executions[s->executions];
   }
   std::string draws;
-  for (const auto& [call, n] : cpu_draws) draws += fmt::format(" {}={}", CallName(call), n);
+  for (const auto& [call, n] : cpu_draws) draws += std::format(" {}={}", CallName(call), n);
   std::string execs;
-  for (const auto& [n, count] : executions) execs += fmt::format(" {}x:{}", n, count);
-  log(fmt::format("frames {}..{}: CPU draw calls {}:{}; executions per call:{}", g_first_frame, g_last_frame,
+  for (const auto& [n, count] : executions) execs += std::format(" {}x:{}", n, count);
+  log(std::format("frames {}..{}: CPU draw calls {}:{}; executions per call:{}", g_first_frame, g_last_frame,
                   g_snapshots.size(), draws, execs));
   uint64_t first_executions = 0;
   for (const auto& [n, count] : executions) first_executions += n ? count : 0;
-  log(fmt::format("GPU draw packets of the verified frames {} (the GPU {} them; before: {}, after: {}): {} matched "
+  log(std::format("GPU draw packets of the verified frames {} (the GPU {} them; before: {}, after: {}): {} matched "
                   "to a D3D draw call; {} of {} draw calls fully match the rebuilt state ({:.1f} %); {} packets "
                   "not matched; shaders without analysis: {}",
                   g_gpu_draws, g_gpu_phase == GpuPhase::kAfter ? "finished" : "did NOT finish", g_gpu_before,
                   g_gpu_after, g_matched_executions, g_draws_clean, first_executions,
                   first_executions ? 100.0 * g_draws_clean / first_executions : 0.0, g_unmatched.size(), g_unanalyzed));
-  log(fmt::format("packets read: {} calls ({} not fully), {} indirect buffers, {} literal vec4 loads",
+  log(std::format("packets read: {} calls ({} not fully), {} indirect buffers, {} literal vec4 loads",
                   g_scanned_calls, g_truncated_scans, g_indirect_buffers, g_literal_loads));
 
   // Every unmatched packet is inside the verified range: find the hooked call whose range holds it.
@@ -467,7 +462,7 @@ void Report() {
                                [](uint32_t a, const Range& r) { return a < r.begin; });
     std::string key;
     if (it != g_ranges.begin() && std::prev(it)->end > u.address) {
-      key = fmt::format("{} (prim {} count {} surface {:#x} color {:#x} depth {:#x} mode {})", CallName(std::prev(it)->call),
+      key = std::format("{} (prim {} count {} surface {:#x} color {:#x} depth {:#x} mode {})", CallName(std::prev(it)->call),
                         u.initiator & 0x3F, u.initiator >> 16, u.surface_info, u.color_info, u.depth_info,
                         u.mode_control & 7);
     } else {
@@ -477,11 +472,11 @@ void Report() {
     ++by_call[key];
   }
   std::string unmatched;
-  for (const auto& [key, n] : by_call) unmatched += fmt::format("\n    {} x{}", key, n);
+  for (const auto& [key, n] : by_call) unmatched += std::format("\n    {} x{}", key, n);
   log("unmatched draw packets by the call that wrote them:" + (unmatched.empty() ? std::string(" none") : unmatched));
   if (!loose.empty()) {
     std::string a;
-    for (uint32_t x : loose) a += fmt::format(" {:#x}", x);
+    for (uint32_t x : loose) a += std::format(" {:#x}", x);
     log("  draw packets written outside any hooked call, first addresses:" + a);
   }
   // Draw packets from other buffers, by the call whose ring packets ran just before them.
@@ -490,40 +485,40 @@ void Report() {
     auto it = std::upper_bound(g_ranges.begin(), g_ranges.end(), u.after,
                                [](uint32_t a, const Range& r) { return a < r.begin; });
     std::string call = it != g_ranges.begin() && std::prev(it)->end > u.after ? CallName(std::prev(it)->call) : "?";
-    ++external[fmt::format("after {}: at {:#x}.. prim {} count {} surface {:#x} color {:#x} depth {:#x} mode {} vs {:016x} ps {:016x}",
+    ++external[std::format("after {}: at {:#x}.. prim {} count {} surface {:#x} color {:#x} depth {:#x} mode {} vs {:016x} ps {:016x}",
                            call, u.address & ~0xFFFu, u.initiator & 0x3F, u.initiator >> 16, u.surface_info,
                            u.color_info, u.depth_info, u.mode_control & 7, u.vertex_shader, u.pixel_shader)];
   }
   std::string ext;
-  for (const auto& [key, n] : external) ext += fmt::format("\n    {} x{}", key, n);
-  log(fmt::format("draw packets from buffers outside the command buffer ring: {}{}", g_external.size(), ext));
+  for (const auto& [key, n] : external) ext += std::format("\n    {} x{}", key, n);
+  log(std::format("draw packets from buffers outside the command buffer ring: {}{}", g_external.size(), ext));
 
   log("render state mismatches:" + Top(g_register_mismatch, 24, RegisterName));
   log("vertex fetch mismatches (constants the VS reads):" +
-      Top(g_vertex_fetch_mismatch, 12, [](uint32_t i) { return fmt::format("vfetch{}", i); }));
+      Top(g_vertex_fetch_mismatch, 12, [](uint32_t i) { return std::format("vfetch{}", i); }));
   log("texture fetch slot differences (all slots, read or not):" +
-      Top(g_texture_fetch_mismatch, 12, [](uint32_t i) { return fmt::format("tfetch{}", i); }));
-  log(fmt::format("VS float constant mismatches ({} compared):", g_vs_constants_compared) +
-      Top(g_vs_constant_mismatch, 16, [](uint32_t c) { return fmt::format("c{}", c); }));
-  log(fmt::format("PS float constant mismatches ({} compared):", g_ps_constants_compared) +
-      Top(g_ps_constant_mismatch, 16, [](uint32_t c) { return fmt::format("c{}", c); }));
+      Top(g_texture_fetch_mismatch, 12, [](uint32_t i) { return std::format("tfetch{}", i); }));
+  log(std::format("VS float constant mismatches ({} compared):", g_vs_constants_compared) +
+      Top(g_vs_constant_mismatch, 16, [](uint32_t c) { return std::format("c{}", c); }));
+  log(std::format("PS float constant mismatches ({} compared):", g_ps_constants_compared) +
+      Top(g_ps_constant_mismatch, 16, [](uint32_t c) { return std::format("c{}", c); }));
   for (int t = 0; t < 2; ++t) {
     const ProgramMismatches& m = g_program_mismatch[t];
     std::string pairs;
-    for (const auto& [cpu, gpu] : m.pairs) pairs += fmt::format(" {:016x}/{:016x}", cpu, gpu);
-    log(fmt::format("{} program mismatches (tracker's microcode vs the command processor's): {} draws, {} with an "
+    for (const auto& [cpu, gpu] : m.pairs) pairs += std::format(" {:016x}/{:016x}", cpu, gpu);
+    log(std::format("{} program mismatches (tracker's microcode vs the command processor's): {} draws, {} with an "
                     "inline program; tracker/CP hashes:{}",
                     t ? "pixel" : "vertex", m.count, m.immediate, pairs.empty() ? " none" : pairs));
   }
-  log("bool constant mismatches:" + Top(g_bool_mismatch, 8, [](uint32_t b) { return fmt::format("b{}", b); }));
-  log("loop constant mismatches:" + Top(g_loop_mismatch, 8, [](uint32_t l) { return fmt::format("i{}", l); }));
+  log("bool constant mismatches:" + Top(g_bool_mismatch, 8, [](uint32_t b) { return std::format("b{}", b); }));
+  log("loop constant mismatches:" + Top(g_loop_mismatch, 8, [](uint32_t l) { return std::format("i{}", l); }));
   std::string windows;
-  for (const auto& [vs, ps] : g_constant_windows) windows += fmt::format(" (VS {:#x}, PS {:#x})", vs, ps);
+  for (const auto& [vs, ps] : g_constant_windows) windows += std::format(" (VS {:#x}, PS {:#x})", vs, ps);
   log("SQ_VS_CONST / SQ_PS_CONST seen:" + windows);
   log("registers that differ between executions of the same packet (tiles):" +
       Top(g_tile_difference, 32, RegisterName));
   std::string memexport;
-  for (uint64_t h : g_memexport_shaders) memexport += fmt::format(" {:016x}", h);
+  for (uint64_t h : g_memexport_shaders) memexport += std::format(" {:016x}", h);
   log("shaders with memexport:" + (memexport.empty() ? std::string(" none") : memexport));
   for (const auto& e : g_examples) log("  first mismatch of " + e);
 }
@@ -555,10 +550,10 @@ void Reset() {
 
 }  // namespace
 
-bool Initialize(const Profile& profile, rex::system::IGraphicsSystem* graphics) {
+bool Initialize(const Profile& profile, GpuHooks* graphics) {
   g_profile = &profile;
   g_graphics = graphics;
-  if (!REXCVAR_GET(native_x_renderer_verify)) {
+  if (!GetSettings().verify.Get()) {
     return false;
   }
   if (!graphics) {
@@ -568,12 +563,12 @@ bool Initialize(const Profile& profile, rex::system::IGraphicsSystem* graphics) 
   if (!DeviceLayoutComplete(profile.device, "verify")) {
     return false;
   }
-  rex::ui::RegisterBind("bind_native_x_renderer_verify", "F10", "NativeXRenderer: verify the next frames' draws",
+  internal::RegisterHotkey("verify", "F10", "NativeXRenderer: verify the next frames' draws",
                         [] { g_requested.store(true); });
-  REXLOG_INFO("[native_x_renderer] verify on: F10 (bind_native_x_renderer_verify) verifies {} frame(s){}",
-              REXCVAR_GET(native_x_renderer_verify_frames),
-              REXCVAR_GET(native_x_renderer_verify_at) > 0
-                  ? fmt::format(", automatically from frame {}", REXCVAR_GET(native_x_renderer_verify_at))
+  REXLOG_INFO("[native_x_renderer] verify on: F10 verifies {} frame(s){}",
+              GetSettings().verify_frames.Get(),
+              GetSettings().verify_at.Get() > 0
+                  ? std::format(", automatically from frame {}", GetSettings().verify_at.Get())
                   : std::string());
   return true;
 }
@@ -624,10 +619,10 @@ void OnFrameEnd(uint32_t frame) {
   }
   if (state != State::kIdle) return;
 
-  int32_t at = REXCVAR_GET(native_x_renderer_verify_at);
+  int32_t at = GetSettings().verify_at.Get();
   bool at_frame = at > 0 && frame + 1 == uint32_t(at);
   if (!g_requested.exchange(false) && !at_frame) return;
-  uint32_t frames = uint32_t(std::max(1, REXCVAR_GET(native_x_renderer_verify_frames)));
+  uint32_t frames = uint32_t(std::max(1, GetSettings().verify_frames.Get()));
   {
     std::lock_guard lock(g_mutex);
     Reset();

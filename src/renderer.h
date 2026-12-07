@@ -5,14 +5,12 @@
 #include <filesystem>
 #include <native_x_renderer/native_x_renderer.h>
 
+#include "gpu_hooks.h"
+
+struct ImDrawData;
+
 struct PPCContext;
 
-namespace rex::system {
-class IGraphicsSystem;
-}  // namespace rex::system
-namespace rex::ui {
-class Window;
-}  // namespace rex::ui
 namespace native_x_renderer {
 class StateTracker;
 struct TrackedCall;
@@ -23,8 +21,12 @@ namespace native_x_renderer::renderer {
 // Reads the native_x_renderer cvar. On: creates the host device on the game's window (detaching the SDK's
 // presenter from it) and turns the SDK's host rendering off. Returns true if the renderer is on, so the
 // hooks must report the calls.
-bool Initialize(const Profile& profile, rex::system::IGraphicsSystem* graphics, rex::ui::Window* window,
+// `native_window`: the game's window (an HWND), which the renderer presents to through its own swap chain.
+bool Initialize(const Profile& profile, GpuHooks* graphics, void* native_window,
                 const std::filesystem::path& cache_root);
+// The SDK's ImGui overlays of the frame (the driver's RenderOverlays, on the SDK's present thread): recorded, and drawn
+// over the renderer's next presented frame.
+void RecordOverlays(ImDrawData& draw_data);
 
 // See native_x_renderer::AspectFactor and native_x_renderer::SetGameAspectBox.
 double AspectFactor();

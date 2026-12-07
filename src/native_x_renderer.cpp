@@ -7,14 +7,14 @@
 #include <native_x_renderer/hooks.h>
 #include <native_x_renderer/native_x_renderer.h>
 
-#include <rex/cvar.h>
-#include <rex/logging.h>
+#include <rex/logging/log_category.h>
 
 #include <atomic>
 #include <memory>
 #include <string_view>
 
 #include "internal.h"
+#include "settings.h"
 #include "observer.h"
 #include "renderer.h"
 #include "state.h"
@@ -30,9 +30,6 @@
 #include <windows.h>
 #endif
 
-REXCVAR_DEFINE_BOOL(native_x_renderer_lean_setters, true, "NativeXRenderer",
-                    "Follow the D3D state setters lean (D140): with the renderer alone, a setter's packets are read "
-                    "only if it wrote some; off, every setter goes through the state tracker's full path");
 
 namespace native_x_renderer {
 namespace internal {
@@ -70,20 +67,27 @@ thread_local uint32_t t_lean_device = 0, t_lean_begin = 0;
 
 }  // namespace
 
+namespace internal {
+GuestContext& Guest() {
+  static GuestContext guest;
+  return guest;
+}
+}  // namespace internal
+
 const char* Describe() {
-  return "NativeXRenderer 0.10 (--native_x_renderer draws with NativeXRenderer, the Xenos path otherwise; trace and observer)";
+  return "NativeXRenderer 0.11 (gpu.driver = native draws with NativeXRenderer; trace and observer)";
 }
 
 const char* CallName(Call call) {
   return size_t(call) < kCallCount ? internal::Info(call).name : "?";
 }
 
-void Initialize(const Profile& profile, rex::system::IGraphicsSystem* graphics, rex::ui::Window* window,
-                const std::filesystem::path& cache_root) {
+bool internal::Start(const Profile& profile, GpuHooks* graphics, void* native_window,
+                     const std::filesystem::path& cache_root) {
   REXLOG_INFO("[native_x_renderer] profile: {} (XDK {})", profile.game, profile.xdk_version);
   g_trace = trace::Initialize(profile);
   g_observer = observer::Initialize(profile, graphics);
-  g_renderer = renderer::Initialize(profile, graphics, window, cache_root);
+  g_renderer = renderer::Initialize(profile, graphics, native_window, cache_root);
   if (g_observer || g_renderer) g_tracker = std::make_unique<StateTracker>(profile);
   // The observer's verification wants every call; the renderer only those that changed what the tracker models.
   // The observer reads the tracker's register file; the renderer applies the tracker's records on its own thread.
@@ -92,8 +96,9 @@ void Initialize(const Profile& profile, rex::system::IGraphicsSystem* graphics, 
     g_tracker->set_apply_locally(g_observer);
     g_tracker->set_keep_record(g_renderer);
   }
-  g_lean = g_renderer && !g_trace && !g_observer && REXCVAR_GET(native_x_renderer_lean_setters);
+  g_lean = g_renderer && !g_trace && !g_observer && GetSettings().lean_setters.Get();
   detail::g_hooks_active = g_trace || g_observer || g_renderer;
+  return g_renderer;
 }
 
 bool Renders() { return g_renderer; }

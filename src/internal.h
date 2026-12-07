@@ -5,23 +5,52 @@
 #include <native_x_renderer/native_x_renderer.h>
 
 #include <rex/ppc/context.h>
-#include <rex/system/xmemory.h>
+#include <rex/guest.h>
+#include <rex/input_keys.h>
+
+#include "gpu/xenos/xenos_settings.h"
+#include "gpu_hooks.h"
+#include <rex/memory/mapped_ptr.h>
 
 #include <algorithm>
 #include <bit>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <iterator>
 #include <string_view>
 
-namespace native_x_renderer::sdk {
-// The SDK cvars forwarded to the GPU plugin's values (sdk_cvars.h) are looked up again from the next frame on.
-// The renderer calls it at the end of every frame.
-void NextFrame();
-}  // namespace native_x_renderer::sdk
-
 namespace native_x_renderer::internal {
+
+// The guest's physical memory, as the driver was given it at AttachTitle (D195): the memory, its write watch, and its
+// 512 MB in host memory, read and written through it as the SDK's command processor does.
+struct GuestContext {
+  rex::IPhysicalMemory* memory = nullptr;
+  rex::IPhysicalWriteWatch* watch = nullptr;
+  uint8_t* physical = nullptr;
+  // The driver's gpu.xenos settings, which the SDK's shared Xenos code reads.
+  const rex::gpu::XenosSettings* settings = nullptr;
+  // gpu.anisotropic_override, as the driver reads it (3 until a driver is attached).
+  int32_t (*anisotropic_override)() = [] { return int32_t(3); };
+  // The title's ID (TitleInfo), for the storage's folder.
+  uint32_t title_id = 0;
+};
+GuestContext& Guest();
+
+// The native driver's start, at the title's launch (driver.cpp): the trace, the observer and the renderer, with the
+// command processor's hooks and the game's window (an HWND). Returns whether the renderer started.
+bool Start(const Profile& profile, GpuHooks* graphics, void* native_window,
+           const std::filesystem::path& cache_root);
+
+// A key that runs a debug action (the trace's F9, the observer's F10): the old SDK's rex::ui::RegisterBind. The
+// native driver listens to the window's keys and passes each key press to OnHotkey (hotkeys.cpp), which returns
+// whether it ran an action.
+void RegisterHotkey(const char* name, const char* key, const char* description, void (*action)());
+bool OnHotkey(const rex::InputEvent& event);
+
+// A guest physical address in host memory (the old SDK's TranslatePhysical).
+inline uint8_t* PhysicalPointer(uint32_t address) { return Guest().physical + address; }
 
 // kPackets: the call writes packets into the device's command buffer although r3 is not the device (Query
 // Issue): the state tracker reads them with the device of the last device call.

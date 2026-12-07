@@ -2,7 +2,7 @@
 
 #include "overlay_motion.h"
 
-#include <rex/logging.h>
+#include <rex/logging/log_category.h>
 
 #include <algorithm>
 #include <cstring>

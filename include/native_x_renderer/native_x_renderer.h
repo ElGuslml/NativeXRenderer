@@ -15,13 +15,14 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <vector>
 
-namespace rex::system {
-class IGraphicsSystem;
-}  // namespace rex::system
-namespace rex::ui {
-class Window;
-}  // namespace rex::ui
+#include <rex/result.h>
+
+namespace rex {
+class IModule;
+class ISettingsRegistry;
+}  // namespace rex
 
 namespace native_x_renderer {
 
@@ -272,15 +273,20 @@ struct Profile {
                                const std::function<void(const uint8_t* data, size_t size)>& add) = nullptr;
 };
 
-// Call once, before the guest starts (for example in ReXApp::OnPostSetup). Reads the cvars, logs the
-// configuration and turns the hooks on if a feature needs them. The profile must outlive the run.
-// graphics: the runtime's graphics system (the observer registers a draw observer there; the renderer
-// turns its host rendering off). window: the game's window (the renderer presents there). Call it from
-// the UI thread: the renderer detaches the SDK's presenter from the window.
-// cache_root: the runtime's cache directory (ReXApp: runtime()->cache_root()), where the renderer keeps the
-// shaders and pipelines between runs; empty for none.
-void Initialize(const Profile& profile, rex::system::IGraphicsSystem* graphics, rex::ui::Window* window,
-                const std::filesystem::path& cache_root = {});
+// With SDK 0.13 NativeXRenderer is a Xenos graphics driver of its own (D195), selected by gpu.driver = native: the
+// game registers its settings and its module, and gives it the profile, in its app (rex::app::App):
+//   - RegisterSettings, in OnConfigure: the native_x_renderer.* settings, their old flat names as aliases;
+//   - SetProfile, before the graphics driver starts (OnConfigure): the profile must outlive the run;
+//   - RegisterModules, in OnRegisterModules: the module that serves the "native" driver.
+// When the game launches, the driver takes the guest's memory and starts the trace, the observer and the renderer,
+// which presents to the game's window through its own swap chain; the renderer's shaders and pipelines are kept in the
+// app's cache root (app.cache_root). If the renderer cannot start, the game does not launch (no fallback).
+rex::Result<void> RegisterSettings(rex::ISettingsRegistry& registry);
+void SetProfile(const Profile& profile);
+void RegisterModules(std::vector<rex::IModule*>& modules);
+// Whether the player asked for NativeXRenderer (native_x_renderer.enabled, the old native_x_renderer): the game then
+// sets gpu.driver = native before the app chooses its drivers (its GetRequirements).
+bool Requested();
 
 // The tool modes (D129), run instead of the game, without a window:
 //   --native_x_renderer_prepare_pipelines=<progress file>: the launcher's "Compiling shaders": the pipeline list beside
@@ -295,7 +301,7 @@ bool ToolModeRequested();
 int RunToolMode(const Profile& profile, const std::filesystem::path& game_data_root,
                 const std::filesystem::path& cache_root);
 
-// Whether NativeXRenderer draws the game (the native_x_renderer cvar, and the renderer started), as of Initialize.
+// Whether NativeXRenderer draws the game (the native driver chose it and the renderer started).
 // For game settings that NativeXRenderer does not support yet (for example POTCAWE's 2x MSAA, rendered in two
 // EDRAM tiles).
 bool Renders();

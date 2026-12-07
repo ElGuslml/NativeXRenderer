@@ -15,6 +15,8 @@
 // native_x_renderer_thread off, each command runs right away on the game's thread.
 
 #include "renderer.h"
+#include "sdk.h"
+#include "settings.h"
 
 #include "aa.h"
 #include "ao.h"
@@ -34,13 +36,11 @@
 #include "state.h"
 #include "targets.h"
 
-#include <rex/cvar.h>
-#include <rex/graphics/pipeline/texture/util.h>
-#include <rex/graphics/register_file.h>
-#include <rex/logging.h>
+#include <rex/xenos/texture.h>
+#include <rex/xenos/register.h>
+#include <rex/logging/log_category.h>
 #include <rex/ppc/context.h>
-#include <rex/system/interfaces/graphics.h>
-#include <rex/system/kernel_state.h>
+#include "gpu_hooks.h"
 #include <rex/ui/window.h>
 
 #include "GraphicsAccessories.hpp"
@@ -75,201 +75,6 @@
 #endif
 #endif
 
-REXCVAR_DEFINE_BOOL(native_x_renderer, false, "NativeXRenderer",
-                    "Draw the game with NativeXRenderer instead of the SDK's Xenos emulation (read at startup). Off "
-                    "in the library; a game that is ready turns it on in its own configuration (POTCAWE: D56). "
-                    "If it cannot start, the Xenos path draws");
-REXCVAR_DEFINE_STRING(native_x_renderer_antialiasing, "smaa", "NativeXRenderer",
-                      "Antialiasing (read at startup): smaa or fxaa on the finished scene, before the HUD (needs the "
-                      "game's profile to name the scene's resolve); dlaa, NVIDIA DLSS at the render resolution before "
-                      "the game's post-processing (needs the game's hooks to mark its views; SMAA where DLSS is not "
-                      "available); or off. Experimental, not finished (D53): dlss_quality, dlss_balanced, "
-                      "dlss_performance or dlss_ultra_performance, the 3D view drawn at a lower resolution and "
-                      "upscaled by DLSS; fsr_native, AMD FSR 3.1 at the render resolution, and fsr_quality, "
-                      "fsr_balanced, fsr_performance or fsr_ultra_performance, upscaled by FSR 3.1 (D116)");
-REXCVAR_DEFINE_STRING(native_x_renderer_dlss_model, "", "NativeXRenderer",
-                      "DLSS's model, for dlaa and the dlss_* modes (read at startup, D156): empty or transformer, "
-                      "NVIDIA's default for the mode (render preset 0, a Transformer model in DLSS 310: K for DLAA, "
-                      "Quality and Balanced, M for Performance, L for Ultra Performance); cnn, the CNN model (render "
-                      "preset F, which DLSS 310.9 takes, E too; 310.5.3 has no E); a letter A to Z, that render "
-                      "preset (for tests). A hint to NGX: the NVIDIA App's DLSS override wins over it, and NGX takes "
-                      "the mode's default for a preset its DLSS does not have");
-REXCVAR_DEFINE_BOOL(native_x_renderer_dlss_log, false, "NativeXRenderer",
-                    "NGX's own log at its verbose level, in the game's log (read at startup, D156): the DLSS it loaded "
-                    "and the render preset it used, which native_x_renderer_dlss_model asked for");
-REXCVAR_DEFINE_BOOL(native_x_renderer_object_motion, true, "NativeXRenderer",
-                    "DLSS (DLAA and the DLSS modes): motion vectors of their own for the objects that move on "
-                    "their own, characters and animated props (read at startup); false: the camera's motion only");
-REXCVAR_DEFINE_BOOL(native_x_renderer_camera_vote, false, "NativeXRenderer",
-                    "DLSS and FSR 3.1: the camera's motion found by a vote of the main view's draws (their "
-                    "world-view-projection this frame and the last, D118) instead of the matrix the game's view hook "
-                    "gives (read at startup); the log compares the two where the game has the hook");
-REXCVAR_DEFINE_STRING(native_x_renderer_views, "", "NativeXRenderer",
-                      "DLSS and FSR 3.1: where the main 3D view starts and ends (read at startup): hooks (the game's "
-                      "BeginView / EndViewGeometry, D47), auto (found from the draws, up to the profile's "
-                      "upscale_resolve_caller, with the camera vote: D119), or empty for the profile's choice");
-REXCVAR_DEFINE_BOOL(native_x_renderer_frame_generation, false, "NativeXRenderer",
-                    "AMD FSR 3.1 frame generation (read at startup, D123): a frame between each two of the game's, "
-                    "presented before the game's. Needs DLSS or FSR 3.1 (their 3D view and motion vectors) and a game "
-                    "running at half the display's refresh rate; with V-Sync the two are shown a refresh apart");
-REXCVAR_DEFINE_BOOL(native_x_renderer_pipeline_storage, true, "NativeXRenderer",
-                    "Keep the shaders and pipelines used between runs, and prepare them at startup (read at startup)");
-REXCVAR_DEFINE_BOOL(native_x_renderer_wait_offscreen_pipelines, true, "NativeXRenderer",
-                    "A draw into a target not of the game's output size (post-processing, masks, shadows) waits for "
-                    "its shaders and pipeline instead of being skipped (D101); false: skipped, as the scene's draws");
-REXCVAR_DEFINE_BOOL(native_x_renderer_read_back_locks, true, "NativeXRenderer",
-                    "A texture the GPU resolved into, locked by the game, is copied back into guest memory before the "
-                    "lock returns, as the console's memory holds the resolve (D171): the CPU reads what the GPU drew "
-                    "(Rock Band 2's faces and instrument finishes). Needs the game's TextureLock hook");
-REXCVAR_DEFINE_BOOL(native_x_renderer_queries_per_use, true, "NativeXRenderer",
-                    "For a game whose profile asks for it (The Beatles: Rock Band's flares), Query GetData answers each "
-                    "use of an occlusion query with its own count (D192); false: the latest count for its address, as "
-                    "the command processor writes it (D32)");
-REXCVAR_DEFINE_DOUBLE(native_x_renderer_query_wait_ms, 4.0, "NativeXRenderer",
-                      "D192: how long Query GetData waits for the GPU when a use's count has not arrived; then it "
-                      "answers \"not ready\", as the console's GPU does when it has not finished the query");
-REXCVAR_DEFINE_BOOL(native_x_renderer_query_submit, true, "NativeXRenderer",
-                    "D193: with D192's answers per use, each occlusion query's end submits the frame's commands so far "
-                    "to the GPU, which then measures the query while the game goes on with the frame; false: the "
-                    "frame's commands go at its Present, and a slower GPU may not have measured a query when the game "
-                    "asks a frame later");
-REXCVAR_DEFINE_BOOL(native_x_renderer_skip_steady_passes, true, "NativeXRenderer",
-                    "A pass the game draws frame after frame does not wait for its pipelines as other offscreen draws "
-                    "do: skipped until they are ready, it mends itself, and a slow pipeline does not stop the game "
-                    "(D126); false: every offscreen draw waits");
-REXCVAR_DEFINE_BOOL(native_x_renderer_fill_screen, true, "NativeXRenderer",
-                    "Fill an output that is not 16:9, with a render scale per axis, when the game's hooks widen its "
-                    "cameras (read at startup); false: the 16:9 image with bars");
-REXCVAR_DEFINE_DOUBLE(native_x_renderer_aspect, 0.0, "NativeXRenderer",
-                      "With native_x_renderer_fill_screen, the image's aspect ratio (read at startup, D104): 0 = the "
-                      "output's, which it fills; another (2.3889 for 21:9, 3.5556 for 32:9) renders the game at that "
-                      "ratio, with bars where the output is narrower or wider");
-REXCVAR_DEFINE_BOOL(native_x_renderer_thread, true, "NativeXRenderer",
-                    "Run the renderer on a thread of its own (read at startup, D71): the game's render thread only "
-                    "captures what each D3D call needs, and the renderer's thread draws, through DiligentCore and the "
-                    "driver. Off: all of it on the game's render thread, inside its D3D calls");
-REXCVAR_DEFINE_BOOL(native_x_renderer_precise_gate, true, "NativeXRenderer",
-                    "With the renderer's own thread (read at startup, D142): the command processor's signals to the "
-                    "game wait only for the commands the game had submitted before each one (the SDK's change 88), "
-                    "not for everything it has queued since, so the game's waits for the GPU overlap with the "
-                    "renderer's work. Off: every signal waits for everything (D71)");
-REXCVAR_DEFINE_BOOL(native_x_renderer_present_with_swaps, false, "NativeXRenderer",
-                    "Show each frame when the command processor executes the game's swap for it, as the SDK's "
-                    "presenters do, instead of when the game calls Present (read at startup, D86): the game's CPU "
-                    "runs a frame ahead, and its delays (Kameo's Bink videos) then do not reach the screen. Needs "
-                    "the renderer's own thread (native_x_renderer_thread)");
-REXCVAR_DEFINE_STRING(native_x_renderer_scaling, "bilinear", "NativeXRenderer",
-                      "How the image is scaled into the window when the internal resolution is lower (read at "
-                      "startup, D115): bilinear; fsr, AMD FidelityFX Super Resolution 1; nis, NVIDIA Image Scaling");
-REXCVAR_DEFINE_DOUBLE(native_x_renderer_sharpness, -1.0, "NativeXRenderer",
-                      "Sharpening when presenting, 0 to 1 (read at startup, D115): with bilinear AMD CAS, with fsr "
-                      "FSR 1's RCAS, with nis NIS's own; 0 none; negative, the filter's default (bilinear none, fsr "
-                      "RCAS at 0.2 stops, nis 0.5)");
-REXCVAR_DEFINE_DOUBLE(native_x_renderer_resolution_scale, 0.0, "NativeXRenderer",
-                      "Render scale, host pixels per guest pixel (read at startup). 0: from the screen, the largest "
-                      "at which the game's image fits the monitor or the window (at least 1). Below 1, down to 0.25 "
-                      "(D175): only the game's output-size targets are drawn at it, every smaller one at least at its "
-                      "own size");
-REXCVAR_DEFINE_DOUBLE(native_x_renderer_scene_scale, 0.0, "NativeXRenderer",
-                      "The main 3D view's resolution as a fraction of the render resolution on each axis, 0.125 to 1 "
-                      "(read at startup, D174): drawn smaller, then scaled up where DLSS would be by "
-                      "native_x_renderer_scaling (fsr, nis or bilinear) and sharpened by native_x_renderer_sharpness, "
-                      "so the HUD and the game's effects stay at the render resolution; it may go below the game's "
-                      "own resolution. 0 or 1: the render resolution. Needs the game's views (an upscale point or "
-                      "view hooks); not with DLSS or FSR 3.1");
-REXCVAR_DEFINE_STRING(native_x_renderer_ao, "off", "NativeXRenderer",
-                      "Ambient occlusion of NativeXRenderer's own on the main 3D view (read at startup, D178): off, "
-                      "low, medium, high or ultra (XeGTAO's quality levels). At the view's end, before DLSS, FSR 3.1 "
-                      "or the scene's scaling and before the game's post-processing. Needs the game's views (an upscale "
-                      "point or view hooks) and a radius (the game's profile, or native_x_renderer_ao_radius)");
-REXCVAR_DEFINE_DOUBLE(native_x_renderer_ao_radius, 0.0, "NativeXRenderer",
-                      "The ambient occlusion's reach in the game's world units (read at startup, D178). 0: the game's "
-                      "profile's");
-REXCVAR_DEFINE_DOUBLE(native_x_renderer_ao_strength, 1.0, "NativeXRenderer",
-                      "The ambient occlusion's strength (read at startup, D178): 1 as computed, 0.5 half, 2 doubled");
-REXCVAR_DEFINE_DOUBLE(native_x_renderer_ao_bright, 0.85, "NativeXRenderer",
-                      "The luminance (0-1) from which the ambient occlusion fades out, to none on white (read at "
-                      "startup, D178): lamps, screens and fire are not darkened. 1: never");
-REXCVAR_DEFINE_BOOL(native_x_renderer_ao_spare_translucent, true, "NativeXRenderer",
-                    "The ambient occlusion spares the light that translucent draws (light beams, haze) added over a "
-                    "surface: the view's color copied before each run of them (read at startup, D188). False: the "
-                    "whole pixel darkened, as before");
-REXCVAR_DEFINE_BOOL(native_x_renderer_ao_debug, false, "NativeXRenderer",
-                    "The ambient occlusion's multiplier drawn in place of the 3D view, to tune its radius (read at "
-                    "startup, D178)");
-REXCVAR_DEFINE_STRING(native_x_renderer_ao_resolution, "full", "NativeXRenderer",
-                      "The resolution the ambient occlusion is computed at (read at startup, D184): full (the 3D "
-                      "view's) or half (half its width and height, a quarter of the work, enlarged by depth onto the "
-                      "view)");
-REXCVAR_DEFINE_INT32(native_x_renderer_ao_denoise, 0, "NativeXRenderer",
-                     "The ambient occlusion's denoise passes, the last included (read at startup, D187): 1-4, each one "
-                     "more edge-aware 3x3 blur of its noise (smoother, a little softer). 0: one with a temporal "
-                     "upscaler (DLSS, FSR 3.1), which accumulates the noise away, two without");
-REXCVAR_DEFINE_DOUBLE(native_x_renderer_ao_denoise_blur, 1.2, "NativeXRenderer",
-                      "The ambient occlusion's denoise: the weight of a pixel against its neighbors' (read at startup, "
-                      "D187; XeGTAO's denoise blur beta): 1.2 XeGTAO's; lower blurs the grain more");
-REXCVAR_DEFINE_BOOL(native_x_renderer_ao_noise_moves, false, "NativeXRenderer",
-                    "The ambient occlusion's noise pattern changed in every frame without a temporal upscaler too "
-                    "(read at startup, D187): at a high frame rate the eye averages the grain away; it may shimmer");
-REXCVAR_DEFINE_DOUBLE(native_x_renderer_texture_lod_bias, 0.0, "NativeXRenderer",
-                      "The main 3D view's textures sharper (negative) or softer (positive), in mip levels, on top of "
-                      "what its resolution gives (read at startup, D178): -0.5 or -1 sharpen the venue's textures, "
-                      "and may make fine patterns shimmer in motion. Needs the game's views (an upscale point or view "
-                      "hooks). 0: as the resolution gives");
-REXCVAR_DEFINE_DOUBLE(native_x_renderer_upscaler_lod_bias, 0.0, "NativeXRenderer",
-                      "With DLSS, DLAA or FSR 3.1, a bias added to the main 3D view's textures, in mip levels (read at "
-                      "startup, D178): -1 is AMD's and Arm's advice for temporal upscalers (log2 of the render to the "
-                      "display resolution, which the reduced targets already get, minus one), whose accumulation over "
-                      "frames resolves the detail a single frame would show as shimmer. 0: the resolution's alone");
-REXCVAR_DEFINE_DOUBLE(native_x_renderer_shadow_scale, 0.0, "NativeXRenderer",
-                      "The shadow maps' scale, host pixels per guest pixel on both axes (read at startup, D92): the "
-                      "depth passes with no color target that are not of the game's output size are drawn at least "
-                      "at this scale (2: twice the game's resolution, 4: four times). 0, or below the render scale: "
-                      "the render scale, as everything else");
-REXCVAR_DEFINE_BOOL(native_x_renderer_unscaled_screen_fractions, true, "NativeXRenderer",
-                    "For a game whose profile asks for it (read at startup, D127): the reduced copies of the screen its "
-                    "post-processing works on (the output size divided by a whole number, as 640x360 and 320x180) "
-                    "are drawn at the game's resolution, as on the console, so that its bloom and blurs show no "
-                    "lattice; false: at the render scale, as everything else");
-REXCVAR_DEFINE_BOOL(native_x_renderer_float_7e3_full_alpha, true, "NativeXRenderer",
-                    "For a game whose profile asks for it (read at startup, D137): a resolve of a 2_10_10_10_FLOAT "
-                    "render target keeps its alpha at the host's precision, clamped to 0-1; false: rounded to the "
-                    "format's 2 bits, as the console's EDRAM stores it");
-REXCVAR_DEFINE_INT32(native_x_renderer_resolved_memory_mb, 384, "NativeXRenderer",
-                     "Resolved textures unused for a minute that still hold the game's resolve are kept while all the "
-                     "resolved textures take at most this many MB, as the console's memory keeps a resolve until "
-                     "something writes there; above it the least recently used are freed (D96). 0: freed after a "
-                     "minute unused, as before D96");
-REXCVAR_DEFINE_BOOL(native_x_renderer_record_thread, false, "NativeXRenderer",
-                    "The DiligentCore calls recorded on a thread of their own while the renderer's thread prepares the "
-                    "next commands (D154)");
-REXCVAR_DEFINE_BOOL(native_x_renderer_display_queue_drain, true, "NativeXRenderer",
-                    "With the record thread (D154) and V-Sync: when the display's queue holds a frame more than it "
-                    "needs (the frame before still unfinished at 16 Presents in a row while the GPU works under 80 % of "
-                    "the interval), one frame is not shown, which ends the frame of latency and the uneven frame times "
-                    "it brought (D172); false: never");
-REXCVAR_DEFINE_INT32(native_x_renderer_record_delay, 0, "NativeXRenderer",
-                     "Testing the record stage (record_queue.h): the DiligentCore calls the renderer has turned into "
-                     "operations run every this many commands instead of at once, on the same thread; 0: at once");
-REXCVAR_DEFINE_INT32(native_x_renderer_upload_ahead, 256, "NativeXRenderer",
-                     "Uploads ahead (D98): the vertex and index data of up to this many draws queued behind a draw are "
-                     "uploaded with its own, up to the frame's end, so that their copies end the render pass once; 0: "
-                     "each draw uploads its own");
-REXCVAR_DEFINE_BOOL(native_x_renderer_present_one_pass, true, "NativeXRenderer",
-                    "The front buffer through the gamma ramp straight into the window's image when it is of the "
-                    "window's size and nothing scales it (D163): one pass instead of the ramp into a texture, a clear "
-                    "and a copy. The same picture (the ramp's result rounded as the texture held it); false: as before");
-REXCVAR_DEFINE_BOOL(native_x_renderer_upscale_late, false, "NativeXRenderer",
-                    "DLSS's evaluation one frame late (D164): at the upscale point the motion vectors are drawn and the "
-                    "last evaluated image is used, and this view's evaluation runs first thing in the next frame. Evens "
-                    "the GPU time of a game whose frames alternate a light and a heavy one (a view over two frames, "
-                    "D159); the 3D image then shows one view later. Not with DLAA, FSR 3.1 nor frame generation; read "
-                    "at startup (experimental)");
-REXCVAR_DEFINE_BOOL(native_x_renderer_gpu_passes, false, "NativeXRenderer",
-                    "For measuring: the GPU time of each kind of pass in the log every 600 frames (a timestamp at each "
-                    "change of the draws' target, the clears, the resolves, the antialiasing, the upscaler, the uploads "
-                    "and the present; read at startup). While it is on the record thread (D154) is not started: the "
-                    "DiligentCore calls are recorded on the renderer's thread");
 
 namespace native_x_renderer::renderer {
 namespace {
@@ -294,7 +99,6 @@ ResolvedTextures g_resolved;
 Blitter g_blit;
 // The SDK's dialogs over the presented frame (D75). Never destroyed: the runtime's ImGuiDrawer keeps a pointer.
 Overlay& g_overlay = *new Overlay;
-rex::ui::Window* g_window = nullptr;
 DisplayGamma g_gamma;  // the guest's display gamma ramp, applied when presenting (D36)
 Scaling g_scaling;     // the image scaled into the window by FSR 1 or NIS, and sharpened (D115)
 Antialiasing g_aa;     // on the finished scene (D41)
@@ -472,14 +276,14 @@ CommandQueue g_queue;
 // thread). The game's CPU runs a frame ahead of the command processor: a frame's swap executes after the next
 // frame's Present has run, so up to two composed frames wait, each in an image of its own (three, one being
 // composed), copied into the swap chain's back buffer when shown.
-rex::system::IGraphicsSystem* g_graphics = nullptr;
+GpuHooks* g_graphics = nullptr;
 bool g_present_with_swaps = false;
 // Uploads ahead (D98): the draws to look ahead (native_x_renderer_upload_ahead, read once a frame), the registers
 // the ranges come from as they will be at each queued command (the fetch constants and the index buffer's; the
 // queued records applied to a copy, the rest of which is not read), the ranges gathered, and the command up to which
 // the data has been requested.
 int32_t g_upload_ahead = 0;
-std::unique_ptr<rex::graphics::RegisterFile> g_ahead_registers;
+std::unique_ptr<rex::xenos::RegisterFile> g_ahead_registers;
 std::vector<std::pair<uint32_t, uint32_t>> g_ahead_ranges;
 uint64_t g_ahead_until = 0;
 // D151: per command of the window (from g_ahead_first), whether its ranges were requested with it.
@@ -526,7 +330,7 @@ std::vector<HookCommand> g_hook_commands, g_hook_commands_taken;
 std::atomic<bool> g_hook_commands_pending{false};
 // The renderer's copy of the GPU registers, on its thread: what the draw path reads. The tracker's records
 // are applied to it (D73).
-std::unique_ptr<rex::graphics::RegisterFile> g_registers;
+std::unique_ptr<rex::xenos::RegisterFile> g_registers;
 uint32_t g_captured = 0;  // commands captured since the last frame end, on the game's thread
 // ResetTemporalHistory (D158): safe from any thread; the next command captured carries it to the renderer's thread
 // (Command::reset_history), which holds it for the next application of DLSS or FSR 3.1 (Upscaler::RequestHistoryReset).
@@ -641,7 +445,7 @@ class PassTimer {
   static constexpr uint32_t kRectangles = 16, kInView = 32, kAfterView = 64;
 
   void Initialize(IRenderDevice* device) {
-    if (!REXCVAR_GET(native_x_renderer_gpu_passes)) return;
+    if (!GetSettings().gpu_passes.Get()) return;
     if (device->GetDeviceInfo().Features.TimestampQueries != DEVICE_FEATURE_STATE_ENABLED) {
       REXLOG_WARN("[native_x_renderer] native_x_renderer_gpu_passes: the device has no timestamp queries");
       return;
@@ -681,7 +485,7 @@ class PassTimer {
                                          "uploads", "present", "upscaler's motion draws",
                                          "ambient occlusion"};
     std::string label = kNames[kind];
-    if (width && height) label += fmt::format(" {}x{}", width, height);
+    if (width && height) label += std::format(" {}x{}", width, height);
     if (flags & kDepthOnly) label += " depth";
     if (flags & kReduced) label += " reduced";
     if (flags & kShadow) label += " shadow";
@@ -689,8 +493,8 @@ class PassTimer {
     if (flags & kRectangles) label += " rects";
     if (flags & kInView) label += " in-view";
     if (flags & kAfterView) label += " after-view";
-    if (format) label += fmt::format(" {}", GetTextureFormatAttribs(TEXTURE_FORMAT(format)).Name);
-    if (detail) label += fmt::format(" ps {:016x}", detail);
+    if (format) label += std::format(" {}", GetTextureFormatAttribs(TEXTURE_FORMAT(format)).Name);
+    if (detail) label += std::format(" ps {:016x}", detail);
     uint32_t key = uint32_t(labels_.size());
     labels_.push_back(std::move(label));
     sums_.push_back(0.0);
@@ -807,10 +611,10 @@ class PassTimer {
       if (sums_[k] / n >= 0.05) order.push_back(k);
     }
     std::sort(order.begin(), order.end(), [this](uint32_t a, uint32_t b) { return sums_[a] > sums_[b]; });
-    text = fmt::format("{} frames read ({} late, {} with too many passes), {:.2f} ms a frame measured:", frames_read_,
+    text = std::format("{} frames read ({} late, {} with too many passes), {:.2f} ms a frame measured:", frames_read_,
                        late_, overflowed_, total / n);
     for (uint32_t k : order) {
-      text += fmt::format(" {} {:.2f} ({:.1f}x, {:.1f} draws);", labels_[k], sums_[k] / n, double(segments_[k]) / n,
+      text += std::format(" {} {:.2f} ({:.1f}x, {:.1f} draws);", labels_[k], sums_[k] / n, double(segments_[k]) / n,
                           double(draws_[k]) / n);
     }
     std::fill(sums_.begin(), sums_.end(), 0.0);
@@ -831,7 +635,7 @@ class PassTimer {
       double c = std::max(1.0, double(kind.completions));
       double mean = kind.completion / c;
       double sd = std::sqrt(std::max(0.0, kind.completion_squares / c - mean * mean));
-      text += fmt::format(" {} {} frames: GPU {:.2f} ms average, {:.2f} max; renderer CPU {:.2f}; present commands "
+      text += std::format(" {} {} frames: GPU {:.2f} ms average, {:.2f} max; renderer CPU {:.2f}; present commands "
                           "{:.2f} ms apart; the next frame done on the GPU {:.2f} ms after it (sd {:.2f}, {} intervals);",
                           names[k], kind.frames, kind.gpu / n, kind.gpu_max, kind.cpu / n,
                           kind.presents ? kind.present / double(kind.presents) : 0.0, mean, sd, kind.completions);
@@ -1043,8 +847,8 @@ float GuestFloat(const uint8_t* base, uint32_t address) { return LoadFloat(base,
 
 // <cache root>/native_x_renderer/<title id>: the stored shaders and pipelines of this game (D42).
 std::filesystem::path StoragePath(uint32_t title_id) {
-  if (g_cache_root.empty() || !REXCVAR_GET(native_x_renderer_pipeline_storage)) return {};
-  return g_cache_root / "native_x_renderer" / fmt::format("{:08X}", title_id);
+  if (g_cache_root.empty() || !GetSettings().pipeline_storage.Get()) return {};
+  return g_cache_root / "native_x_renderer" / std::format("{:08X}", title_id);
 }
 
 // The host target a draw, a clear or a resolve uses for a guest surface: in the main 3D view, while DLSS
@@ -1197,13 +1001,13 @@ void UploadAhead() {
   const Command* next = g_queue.Peek(1);
   if (!next) return;
   PassScope pass(PassTimer::kUploads);
-  if (!g_ahead_registers) g_ahead_registers = std::make_unique<rex::graphics::RegisterFile>();
+  if (!g_ahead_registers) g_ahead_registers = std::make_unique<rex::xenos::RegisterFile>();
   uint32_t* ahead_values = g_ahead_registers->values;
   const uint32_t* values = g_registers->values;
-  constexpr uint32_t kFetch = rex::graphics::XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0, kFetchCount = 32 * 6;
+  constexpr uint32_t kFetch = rg::XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0, kFetchCount = 32 * 6;
   std::memcpy(ahead_values + kFetch, values + kFetch, kFetchCount * sizeof(uint32_t));
-  ahead_values[rex::graphics::XE_GPU_REG_VGT_DRAW_INITIATOR] = values[rex::graphics::XE_GPU_REG_VGT_DRAW_INITIATOR];
-  ahead_values[rex::graphics::XE_GPU_REG_VGT_DMA_BASE] = values[rex::graphics::XE_GPU_REG_VGT_DMA_BASE];
+  ahead_values[rg::XE_GPU_REG_VGT_DRAW_INITIATOR] = values[rg::XE_GPU_REG_VGT_DRAW_INITIATOR];
+  ahead_values[rg::XE_GPU_REG_VGT_DMA_BASE] = values[rg::XE_GPU_REG_VGT_DMA_BASE];
   g_ahead_ranges.clear();
   g_ahead_first = index + 1;
   g_ahead_requested.clear();
@@ -1278,11 +1082,9 @@ void ExecuteDraw(const Command& c) {
   RendererTime time;
   if (!g_draw) {
     if (g_draw_failed) return;
-    auto* kernel = rex::system::kernel_state();
     auto draw = std::make_unique<DrawPath>();
-    if (!kernel || !kernel->memory() ||
-        !draw->Initialize(*g_device, *g_registers, *kernel->memory(), g_resolved, g_scale,
-                          StoragePath(kernel->title_id()))) {
+    if (!internal::Guest().memory ||
+        !draw->Initialize(*g_device, *g_registers, g_resolved, g_scale, StoragePath(internal::Guest().title_id))) {
       REXLOG_ERROR("[native_x_renderer] could not set up the draw path; draws are skipped");
       g_draw_failed = true;
       return;
@@ -1301,7 +1103,7 @@ void ExecuteDraw(const Command& c) {
     if (targets[i] && !first_target) first_target = targets[i];
   }
   if (g_passes.enabled()) {
-    uint32_t primitive = g_registers->values[rex::graphics::XE_GPU_REG_VGT_DRAW_INITIATOR] & 0x3F;
+    uint32_t primitive = g_registers->values[rg::XE_GPU_REG_VGT_DRAW_INITIATOR] & 0x3F;
     uint32_t where = (primitive == 8 ? PassTimer::kRectangles : 0) | (g_scene_view ? PassTimer::kInView : 0) |
                      (g_view_ended ? PassTimer::kAfterView : 0);
     g_passes.Mark(g_device->context(),
@@ -1322,9 +1124,9 @@ void ExecuteDraw(const Command& c) {
       first_target->drawn_frames = follows ? first_target->drawn_frames + 1 : 1;
       first_target->drawn_frame = g_frames_presented;
     }
-    steady = first_target->drawn_frames > kSteadyPassFrames && REXCVAR_GET(native_x_renderer_skip_steady_passes);
+    steady = first_target->drawn_frames > kSteadyPassFrames && GetSettings().skip_steady_passes.Get();
   }
-  g_draw->SetWaitForPipelines(REXCVAR_GET(native_x_renderer_wait_offscreen_pipelines) && offscreen && !steady, steady);
+  g_draw->SetWaitForPipelines(GetSettings().wait_offscreen_pipelines.Get() && offscreen && !steady, steady);
   g_draw->SetAspectBox(g_aspect_box);
   // The main view's draws: their targets kept for the upscaler, and jittered (a view found from the draws only after a
   // frame whose view reached the upscale point, D119). D174's spatial filter keeps the targets, without jitter.
@@ -1393,7 +1195,7 @@ void ExecuteDraw(const Command& c) {
   if (g_draw->last_jittered_after_view()) {
     ++g_jittered_after_view;
     static uint64_t logged_primitives = 0;
-    uint32_t initiator = g_registers->values[rex::graphics::XE_GPU_REG_VGT_DRAW_INITIATOR];
+    uint32_t initiator = g_registers->values[rg::XE_GPU_REG_VGT_DRAW_INITIATOR];
     uint64_t primitive = uint64_t(1) << (initiator & 0x3F);
     if (!(logged_primitives & primitive)) {
       logged_primitives |= primitive;
@@ -1414,7 +1216,7 @@ void ExecuteDraw(const Command& c) {
   // frame generation's motion; its kind: its shaders, vertex count, stride and primitive type.
   if (g_frame_generation && !g_present_with_swaps && g_profile->overlay_motion && g_view_ended && c.copy_count == 1 &&
       c.programs[0]) {
-    uint32_t initiator = g_registers->values[rex::graphics::XE_GPU_REG_VGT_DRAW_INITIATOR];
+    uint32_t initiator = g_registers->values[rg::XE_GPU_REG_VGT_DRAW_INITIATOR];
     uint32_t primitive = initiator & 0x3F, count = initiator >> 16;
     const Command::Copy& copy = c.copies[0];
     uint32_t stride = count ? copy.size / count : 0;
@@ -1451,7 +1253,7 @@ void ExecuteDraw(const Command& c) {
     static uint32_t logged = 0;
     if (logged < 3) {
       ++logged;
-      uint32_t initiator = g_registers->values[rex::graphics::XE_GPU_REG_VGT_DRAW_INITIATOR];
+      uint32_t initiator = g_registers->values[rg::XE_GPU_REG_VGT_DRAW_INITIATOR];
       REXLOG_INFO("[native_x_renderer] a second frame's 3D draw into the scene before its view (D159, not jittered): "
                   "primitive {:#x}, {} vertices, depth test {}, depth write {}",
                   initiator & 0x3F, initiator >> 16, g_draw->last_depth_test(), g_draw->last_depth_write());
@@ -1602,7 +1404,6 @@ void ExecuteClear(const Command& c) {
 // level 0 only (below).
 uint32_t ResolveGuestBytes(uint32_t fetch0, uint32_t fetch5, uint32_t format, uint32_t width, uint32_t height,
                            uint32_t slices, bool cube) {
-  namespace rg = rex::graphics;
   rg::texture_util::TextureGuestLayout layout = rg::texture_util::GetGuestTextureLayout(
       cube ? rg::xenos::DataDimension::kCube : rg::xenos::DataDimension::k2DOrStacked, (fetch0 >> 22) & 0x1FF, width,
       height, cube ? 6 : slices, (fetch0 >> 31) != 0, rg::xenos::TextureFormat(format), ((fetch5 >> 11) & 1) != 0,
@@ -1738,8 +1539,8 @@ void ExecuteResolve(const Command& c) {
   uint32_t dimension = (c.fetch[5] >> 9) & 3;
   // A cube's faces are the slices of a host cube texture, `slice` the face (D51); its size is encoded as a
   // 2D texture's, with a stack depth of 6.
-  bool cube = dimension == uint32_t(rex::graphics::xenos::DataDimension::kCube);
-  if (dimension != uint32_t(rex::graphics::xenos::DataDimension::k2DOrStacked) && !cube) {
+  bool cube = dimension == uint32_t(rex::xenos::DataDimension::kCube);
+  if (dimension != uint32_t(rex::xenos::DataDimension::k2DOrStacked) && !cube) {
     // 1D and 3D destinations: not yet (a 3D texture's size is encoded differently, and it would need a host
     // texture of its dimension).
     static bool logged = false;
@@ -1852,7 +1653,6 @@ void ExecuteResolve(const Command& c) {
   // A 2_10_10_10_FLOAT target is RGBA16F on the host, which keeps what its format would not: an alpha above
   // 1 that a draw wrote, for one (POTCAWE's journal, D50). The copy takes the guest's range, as the EDRAM's
   // packing does on the Xenos path.
-  namespace xenos = rex::graphics::xenos;
   options.float_7e3 =
       !source->depth && xenos::GetStorageColorFormat(xenos::ColorRenderTargetFormat(surface.format())) ==
                             xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT;
@@ -1983,7 +1783,6 @@ void ExecuteEndTiling(const Command& c) {
 // RGBA8 textures (k_8_8_8_8 and its variants); one at another scale is sampled at the centers of its guest pixels.
 void ExecuteReadBack(const Command& c) {
   RendererTime time;
-  namespace rg = rex::graphics;
   const uint32_t format = c.fetch[1] & 0x3F;
   const uint32_t width = (c.fetch[2] & 0x1FFF) + 1, height = ((c.fetch[2] >> 13) & 0x1FFF) + 1;
   if (((c.fetch[5] >> 9) & 3) != uint32_t(rg::xenos::DataDimension::k2DOrStacked)) return;
@@ -2047,7 +1846,7 @@ void ExecuteReadBack(const Command& c) {
         // The host texel holds the components as the guest's fetch reads them: the memory is that, endian-swapped.
         uint32_t value;
         std::memcpy(&value, row + 4 * size_t(host_x), 4);
-        value = rg::xenos::GpuSwap(value, endian);
+        value = rg::xenos::GPUSwap(value, endian);
         const uint32_t offset =
             tiled ? uint32_t(rg::texture_util::GetTiledOffset2D(int32_t(x), int32_t(y), pitch_div_32 * 32, 2))
                   : y * row_pitch + 4 * x;
@@ -2333,7 +2132,7 @@ void ComposePicture(ITextureView* srv, uint32_t width, uint32_t height, uint32_t
   // D163: of the window's size with nothing to scale or sharpen it, the ramp straight into the target.
   const auto& window = g_device->swap_chain()->GetDesc();
   if (srv && width == window.Width && height == window.Height && !g_scaling.active() &&
-      REXCVAR_GET(native_x_renderer_present_one_pass) &&
+      GetSettings().present_one_pass.Get() &&
       g_gamma.ApplyInto(context, g_blit, srv, width, height, format, swizzle, target)) {
     g_present_area[0] = g_present_area[1] = 0;
     g_present_area[2] = int32_t(width);
@@ -2567,7 +2366,7 @@ bool PresentWithGeneratedFrame(const Command& c) {
     ITextureView* back_buffer = g_device->swap_chain()->GetCurrentBackBufferRTV();
     Blitter::Rect all{0, 0, desc.Width, desc.Height};
     g_blit.Copy(context, srv, Blitter::Source::kColor, all, back_buffer, all);
-    g_overlay.Present(context, back_buffer, desc.Width, desc.Height, g_window);
+    g_overlay.Present(context, back_buffer, desc.Width, desc.Height);
     FinishPresent();
   };
   if (generated) show(g_framegen.output_srv());
@@ -2671,7 +2470,7 @@ void ExecutePresent(const Command& c) {
       g_present_area[2] = int32_t(desc.Width);
       g_present_area[3] = int32_t(desc.Height);
       ComposePicture(srv, width, height, format, swizzle, target);
-      g_overlay.Present(g_device->context(), target, desc.Width, desc.Height, g_window);
+      g_overlay.Present(g_device->context(), target, desc.Width, desc.Height);
       FinishPresent(true);
     });
     // D165: the batch handed over with the Present. Held until 32 more commands were queued, a light frame's Present (a
@@ -2718,7 +2517,7 @@ void ExecutePresentSynced(const Command& c) {
   ITextureView* target = image ? image->rtv : g_device->swap_chain()->GetCurrentBackBufferRTV();
   if (g_passes.enabled()) g_passes.Mark(g_device->context(), g_passes.Key(PassTimer::kPresent));
   PresentFrontBuffer(c, target);
-  g_overlay.Present(g_device->context(), target, desc.Width, desc.Height, g_window);
+  g_overlay.Present(g_device->context(), target, desc.Width, desc.Height);
   if (!image) {
     FinishPresent();
     return;
@@ -2817,7 +2616,6 @@ void CaptureClear(PPCContext& ctx, const uint8_t* base) {
 // xdk-d3d-reference.md); DMA indices are at VGT_DMA_BASE. The draw's own packets write both, and the draw
 // initiator (rule 11): they are read from its scan, the register file being on the renderer's thread (D73).
 void CaptureInlineData(const StateTracker& tracker, const uint8_t* base, Command& c) {
-  namespace rg = rex::graphics;
   auto copy = [&](uint32_t address, uint32_t size) {
     constexpr uint32_t kMaxSize = 1u << 20;
     if (!size || size > kMaxSize || c.copy_count >= c.copies.size()) return;
@@ -2992,13 +2790,16 @@ void CapturePresent(StateTracker& tracker, const uint8_t* base) {
 
 }  // namespace
 
-bool Initialize(const Profile& profile, rex::system::IGraphicsSystem* graphics, rex::ui::Window* window,
+void RecordOverlays(ImDrawData& draw_data) {
+  if (!g_device || !g_device->swap_chain()) return;
+  const auto& desc = g_device->swap_chain()->GetDesc();
+  g_overlay.Record(draw_data, desc.Width, desc.Height);
+}
+
+bool Initialize(const Profile& profile, GpuHooks* graphics, void* native_window,
                 const std::filesystem::path& cache_root) {
   g_profile = &profile;
   g_cache_root = cache_root;
-  if (!REXCVAR_GET(native_x_renderer)) {
-    return false;
-  }
   // Before taking the window's swap chain: if the profile is incomplete, the Xenos path draws.
   if (!DeviceLayoutComplete(profile.device, "renderer")) {
     return false;
@@ -3009,35 +2810,27 @@ bool Initialize(const Profile& profile, rex::system::IGraphicsSystem* graphics, 
     REXLOG_WARN("[native_x_renderer] renderer: the profile's object layout lacks the texture or surface fields; off");
     return false;
   }
-  void* native_window = window ? window->GetNativeWindowHandle() : nullptr;
   if (!graphics || !native_window) {
-    REXLOG_ERROR("[native_x_renderer] renderer: needs the graphics system and the game's window; off");
+    REXLOG_ERROR("[native_x_renderer] renderer: needs the command processor's hooks and the game's window; off");
     return false;
   }
 
-  // The window can hold one swap chain: take it from the SDK's presenter. If NativeXRenderer cannot start, the
-  // presenter gets it back and the Xenos path draws (D56: NativeXRenderer can be a game's default).
-  window->SetPresenter(nullptr);
+  // The window holds NativeXRenderer's swap chain: the native driver gives the SDK no presenter (D195). No fallback
+  // to the Xenos path here: the driver's start fails, and the launcher offers the Xenos path.
   auto device = std::make_unique<Device>();
   auto fall_back = [&](const char* reason) {
     g_blit = Blitter();
     device.reset();
-    window->SetPresenter(graphics->presenter());
-    REXLOG_ERROR("[native_x_renderer] renderer: {}; the Xenos path draws", reason);
+    REXLOG_ERROR("[native_x_renderer] renderer: {}", reason);
     return false;
   };
   // FSR 3.1 picks 16-bit shaders where the GPU has them: the device enables them then (D116).
-  bool fsr = REXCVAR_GET(native_x_renderer_antialiasing).rfind("fsr", 0) == 0;
+  bool fsr = GetSettings().antialiasing.Get().rfind("fsr", 0) == 0;
   if (!device->Create(native_window, fsr) || !g_blit.Initialize(device->device())) {
     return fall_back("no host device");
   }
   if (!graphics->SetHostRendering(false)) {
-    return fall_back("the graphics system cannot turn host rendering off (SDK patch missing?)");
-  }
-  // The SDK's backend draws nothing now. Its shader storage holds the Xenos path's pipelines, which the
-  // runtime creates before the game starts: GRAW waited more than 14 s for 400 of them (D60).
-  if (rex::cvar::Query<bool>("store_shaders") && rex::cvar::SetFlagByName("store_shaders", "false")) {
-    REXLOG_INFO("[native_x_renderer] store_shaders set to false: the SDK's shader storage is for the Xenos path");
+    return fall_back("the command processor cannot turn host rendering off");
   }
   // The render scale (D37): the largest at which the game's image fits the output, which is the swap chain
   // (the monitor in fullscreen, the window's client area otherwise), at least 1, at most what the largest
@@ -3051,14 +2844,14 @@ bool Initialize(const Profile& profile, rex::system::IGraphicsSystem* graphics, 
     uint32_t guest_width = std::max(profile.output_width, 1u), guest_height = std::max(profile.output_height, 1u);
     double guest_aspect = double(guest_width) / guest_height;
     double output_aspect = output.Height ? double(output.Width) / output.Height : guest_aspect;
-    double asked_aspect = REXCVAR_GET(native_x_renderer_aspect);
+    double asked_aspect = GetSettings().aspect.Get();
     double image_aspect = asked_aspect > 0.0 ? asked_aspect : output_aspect;
-    bool fill = profile.widens_cameras && REXCVAR_GET(native_x_renderer_fill_screen) &&
+    bool fill = profile.widens_cameras && GetSettings().fill_screen.Get() &&
                 std::abs(image_aspect / guest_aspect - 1.0) > 0.01;
     double fit = fill ? std::min(double(output.Height) / guest_height,
                                  double(output.Width) / (guest_width * image_aspect / guest_aspect))
                       : std::min(double(output.Width) / guest_width, double(output.Height) / guest_height);
-    double forced = REXCVAR_GET(native_x_renderer_resolution_scale);
+    double forced = GetSettings().resolution_scale.Get();
     uint32_t max_dimension = device->device()->GetAdapterInfo().Texture.MaxTexture2DDimension;
     double factor = fill ? image_aspect / guest_aspect : 1.0;
     double max_scale =
@@ -3076,7 +2869,7 @@ bool Initialize(const Profile& profile, rex::system::IGraphicsSystem* graphics, 
     REXLOG_INFO("[native_x_renderer] render scale {:.4f} x {:.4f} ({}{}): the game's {}x{} rendered at {}x{}, for a {}x{} "
                 "output",
                 g_scale.x, g_scale.y, forced > 0.0 ? "native_x_renderer_resolution_scale" : "from the output",
-                fill ? fmt::format(", filling it: the game's cameras widened by {:.4f}", g_aspect_factor) : "",
+                fill ? std::format(", filling it: the game's cameras widened by {:.4f}", g_aspect_factor) : "",
                 guest_width, guest_height, g_scale.HostWidth(guest_width), g_scale.HostHeight(guest_height),
                 output.Width, output.Height);
   }
@@ -3092,7 +2885,7 @@ bool Initialize(const Profile& profile, rex::system::IGraphicsSystem* graphics, 
   // The shadow maps' scale (D92): at least native_x_renderer_shadow_scale on both axes, when that is above the render
   // scale; at most what the largest texture allows for a 2048x2048 map.
   {
-    double asked = REXCVAR_GET(native_x_renderer_shadow_scale);
+    double asked = GetSettings().shadow_scale.Get();
     if (g_below_guest) asked = std::max(asked, 1.0);  // D175
     uint32_t max_dimension = device->device()->GetAdapterInfo().Texture.MaxTexture2DDimension;
     double highest = max_dimension ? double(max_dimension) / 2048.0 : 1.0;
@@ -3108,14 +2901,14 @@ bool Initialize(const Profile& profile, rex::system::IGraphicsSystem* graphics, 
     }
   }
   // The alpha of 2_10_10_10_FLOAT resolves at the host's precision (D137), when the profile asks for it.
-  g_float_7e3_full_alpha = profile.float_7e3_full_alpha && REXCVAR_GET(native_x_renderer_float_7e3_full_alpha);
+  g_float_7e3_full_alpha = profile.float_7e3_full_alpha && GetSettings().float_7e3_full_alpha.Get();
   if (g_float_7e3_full_alpha) {
     REXLOG_INFO("[native_x_renderer] resolves of 2_10_10_10_FLOAT targets keep their alpha at the host's precision "
                 "(D137)");
   }
   // The reduced copies of the screen at scale 1 (D127), when the profile asks for it and the render scale is above 1.
   g_unscaled_fractions = profile.unscaled_screen_fractions &&
-                         REXCVAR_GET(native_x_renderer_unscaled_screen_fractions) && g_scale.scaled();
+                         GetSettings().unscaled_screen_fractions.Get() && g_scale.scaled();
   if (g_unscaled_fractions) {
     REXLOG_INFO("[native_x_renderer] reduced copies of the screen at the game's resolution (D127): the surfaces of the "
                 "{}x{} output divided by a whole number ({}x{}, {}x{}...) and the textures resolved through them at "
@@ -3126,39 +2919,37 @@ bool Initialize(const Profile& profile, rex::system::IGraphicsSystem* graphics, 
   // Occlusion queries measured here and answered to the command processor (D32); without them it
   // reports its fake sample count. The SDK's occlusion_query_enable (on by default) decides, as on the Xenos
   // path: a game that turns it off keeps the fake count (D67). Unregistered (no GPU plugin): on.
-  bool measure_queries = rex::cvar::GetFlagByName("occlusion_query_enable").empty() ||
-                         rex::cvar::Query<bool>("occlusion_query_enable");
+  bool measure_queries = !internal::Guest().settings || internal::Guest().settings->occlusion_query_enable.Get();
   g_queries_on = measure_queries && g_queries.Initialize(device->device()) &&
                  graphics->SetOcclusionQueryResolver(&OcclusionQueries::Resolve, &g_queries);
   // D192: GetData answers each use with its own count, for a game that reads its queries a frame later and gives its
   // query objects to different things.
-  g_queries_per_use = g_queries_on && profile.queries_answered_per_use && REXCVAR_GET(native_x_renderer_queries_per_use);
-  g_queries_submitted = g_queries_per_use && REXCVAR_GET(native_x_renderer_query_submit);
+  g_queries_per_use = g_queries_on && profile.queries_answered_per_use && GetSettings().queries_per_use.Get();
+  g_queries_submitted = g_queries_per_use && GetSettings().query_submit.Get();
   if (g_queries_per_use) {
     REXLOG_INFO("[native_x_renderer] occlusion queries answered per use (D192): Query GetData gives each use its own "
                 "count, waiting up to {} ms for the GPU, else \"not ready\"; {}",
-                REXCVAR_GET(native_x_renderer_query_wait_ms),
+                GetSettings().query_wait_ms.Get(),
                 g_queries_submitted ? "each query's end submits the commands so far (D193)"
                                     : "the frame's commands submitted at its Present");
   }
   // Samples are counted at the render scale and reported at the game's (D32, D37).
   g_queries.SetSampleScale(double(g_scale.x) * double(g_scale.y));
   if (!measure_queries) {
-    REXLOG_INFO("[native_x_renderer] occlusion queries not measured (occlusion_query_enable = false): the command "
+    REXLOG_INFO("[native_x_renderer] occlusion queries not measured (gpu.xenos.occlusion_query_enable = false): the command "
                 "processor's fake sample count, as on the Xenos path");
   } else if (!g_queries_on) {
-    REXLOG_WARN("[native_x_renderer] occlusion queries not measured (SDK patch 0003 missing, or no device support)");
+    REXLOG_WARN("[native_x_renderer] occlusion queries not measured (no device support)");
   }
   // The guest's display gamma ramp (D36); without it the front buffer is presented as it is.
   g_gamma.Initialize(device->device(), graphics);
   // The SDK's dialogs (D75): without them a game that asks for text (GRAW's new game) waits on a black screen.
-  g_window = window;
   if (!g_overlay.Initialize(device->device(), device->swap_chain()->GetDesc().ColorBufferFormat)) {
     REXLOG_WARN("[native_x_renderer] the SDK's dialogs cannot be drawn (no overlay pipeline)");
   }
   // Antialiasing (D41), where the profile names the finished scene's resolve.
   {
-    std::string name = REXCVAR_GET(native_x_renderer_antialiasing);
+    std::string name = GetSettings().antialiasing.Get();
     // DLSS or FSR 3.1 on the main 3D view, before the game's post-processing, in place of the antialiasing of the
     // finished scene: DLAA or FSR's native AA at the render resolution (D47, D116), or an upscaling mode from a lower
     // one (D49). SMAA where the provider is not available.
@@ -3181,31 +2972,31 @@ bool Initialize(const Profile& profile, rex::system::IGraphicsSystem* graphics, 
       if (name != entry.name) continue;
       uint32_t guest_width = std::max(profile.output_width, 1u), guest_height = std::max(profile.output_height, 1u);
       uint32_t width = g_scale.HostWidth(guest_width), height = g_scale.HostHeight(guest_height);
-      g_upscaler.SetFrameGenerationInputs(REXCVAR_GET(native_x_renderer_frame_generation));
+      g_upscaler.SetFrameGenerationInputs(GetSettings().frame_generation.Get());
       // DLSS's model (D156): NGX's render preset hint, and NGX's own log when asked for.
       if (entry.provider == Provider::kDlss) {
-        g_upscaler.SetDlssModel(REXCVAR_GET(native_x_renderer_dlss_model), REXCVAR_GET(native_x_renderer_dlss_log));
+        g_upscaler.SetDlssModel(GetSettings().dlss_model.Get(), GetSettings().dlss_log.Get());
       }
       g_temporal = g_upscaler.Initialize(device->device(), width, height, entry.mode, entry.provider);
       const char* provider = entry.provider == Provider::kFsr ? "FSR 3.1" : "DLSS";
       // D164: the evaluation one frame late, with a DLSS mode that upscales and without frame generation only. DLAA
       // has no reduced targets: its color is the scene's own target, also its output, which the frame draws into after
       // the upscale point, so a late evaluation would read the frame's last image instead of the view.
-      if (REXCVAR_GET(native_x_renderer_upscale_late)) {
+      if (GetSettings().upscale_late.Get()) {
         bool late = g_temporal && entry.provider == Provider::kDlss && g_upscaler.upscales() &&
-                    !REXCVAR_GET(native_x_renderer_frame_generation);
+                    !GetSettings().frame_generation.Get();
         g_upscaler.SetLate(late);
         REXLOG_INFO("[native_x_renderer] native_x_renderer_upscale_late: {} (D164)",
                     late ? "DLSS's evaluation one frame late, first thing in the next frame"
                          : "not applied: it needs a DLSS mode that upscales (not DLAA), without frame generation");
       }
       name = g_temporal ? "off" : "smaa";
-      g_object_motion = g_temporal && REXCVAR_GET(native_x_renderer_object_motion);
-      g_camera_vote = g_temporal && REXCVAR_GET(native_x_renderer_camera_vote);
+      g_object_motion = g_temporal && GetSettings().object_motion.Get();
+      g_camera_vote = g_temporal && GetSettings().camera_vote.Get();
       // D119: the main 3D view from the game's hooks, or found from the draws up to the profile's upscale point (with
       // the camera vote; an upscaling mode's reduced targets from the frame's start, D121). Neither: SMAA, as DLSS
       // would never run.
-      std::string views = REXCVAR_GET(native_x_renderer_views);
+      std::string views = GetSettings().views.Get();
       bool hooks = views == "hooks" || (views != "auto" && profile.view_hooks);
       g_auto_views = g_temporal && !hooks && profile.upscale_resolve_caller;
       if (g_auto_views) {
@@ -3225,8 +3016,8 @@ bool Initialize(const Profile& profile, rex::system::IGraphicsSystem* graphics, 
         g_targets.SetReducedScale(g_reduced_scale);
         g_resolved.SetReducedScale(g_reduced_scale);  // D159's reduced variants
       }
-      std::string what = !g_temporal ? fmt::format("{} not available, SMAA instead", provider)
-                         : g_reduced ? fmt::format("{} (experimental, D53): the 3D view drawn at {}x{} (scale "
+      std::string what = !g_temporal ? std::format("{} not available, SMAA instead", provider)
+                         : g_reduced ? std::format("{} (experimental, D53): the 3D view drawn at {}x{} (scale "
                                                    "{:.3f}x{:.3f}), upscaled to {}x{} by {}",
                                                    g_upscaler.Name(), g_upscaler.input_width(),
                                                    g_upscaler.input_height(), g_reduced_scale.x, g_reduced_scale.y,
@@ -3252,7 +3043,7 @@ bool Initialize(const Profile& profile, rex::system::IGraphicsSystem* graphics, 
       g_pair_views = g_auto_views && profile.view_pause_outer_caller != 0;
       if (g_pair_views) {
         std::string point = profile.upscale_resolve_outer_caller
-                                ? fmt::format("at the copy from {:#x}", profile.upscale_resolve_outer_caller)
+                                ? std::format("at the copy from {:#x}", profile.upscale_resolve_outer_caller)
                                 : std::string("at the next copy of that size through it");
         REXLOG_INFO("[native_x_renderer] {}: the main 3D view may span two frames (D159): the copy of the output's "
                     "size returning to {:#x} from {:#x} pauses it, without {}, and the rest of that frame is drawn at "
@@ -3265,9 +3056,9 @@ bool Initialize(const Profile& profile, rex::system::IGraphicsSystem* graphics, 
     }
     // D174: the main 3D view smaller, scaled up at the upscale point by FSR 1, NIS or bilinear: the reduced targets and
     // the views as the upscaling modes have them (D49, D119, D121, D159), without jitter, motion vectors or the vote.
-    double scene_scale = REXCVAR_GET(native_x_renderer_scene_scale);
+    double scene_scale = GetSettings().scene_scale.Get();
     if (scene_scale > 0.0 && scene_scale < 0.999) {
-      std::string views = REXCVAR_GET(native_x_renderer_views);
+      std::string views = GetSettings().views.Get();
       bool hooks = views == "hooks" || (views != "auto" && profile.view_hooks);
       if (g_temporal) {
         REXLOG_INFO("[native_x_renderer] native_x_renderer_scene_scale ignored with {} (D174)", g_upscaler.Name());
@@ -3291,15 +3082,15 @@ bool Initialize(const Profile& profile, rex::system::IGraphicsSystem* graphics, 
         g_reduced_scale.y = float(input_height) / float(guest_height);
         g_targets.SetReducedScale(g_reduced_scale);
         g_resolved.SetReducedScale(g_reduced_scale);
-        Scaling::Filter filter = Scaling::ParseFilter(REXCVAR_GET(native_x_renderer_scaling));
-        g_scene_scaling.Initialize(device->device(), filter, float(REXCVAR_GET(native_x_renderer_sharpness)),
+        Scaling::Filter filter = Scaling::ParseFilter(GetSettings().scaling.Get());
+        g_scene_scaling.Initialize(device->device(), filter, float(GetSettings().sharpness.Get()),
                                    "the 3D view (D174)");
         REXLOG_INFO("[native_x_renderer] the main 3D view drawn at {}x{} ({:.0f} % of the render resolution, scale "
                     "{:.3f}x{:.3f}; native_x_renderer_scene_scale, D174), scaled up to {}x{} by {} {}; the HUD and "
                     "the game's effects at {}x{}",
                     input_width, input_height, fraction * 100.0, g_reduced_scale.x, g_reduced_scale.y, width, height,
                     Scaling::FilterName(filter),
-                    g_auto_views ? fmt::format("at the copy from {:#x} (the view found from the draws, D119{})",
+                    g_auto_views ? std::format("at the copy from {:#x} (the view found from the draws, D119{})",
                                                profile.upscale_resolve_caller, g_pair_views ? ", over two frames: D159"
                                                                                             : "")
                                  : std::string("at the view's end (the game's view hooks)"),
@@ -3309,21 +3100,21 @@ bool Initialize(const Profile& profile, rex::system::IGraphicsSystem* graphics, 
     // D178: ambient occlusion of our own at the main 3D view's end, which it finds from the draws as D174 does when
     // nothing else does.
     AmbientOcclusion::Settings ao;
-    ao.quality = AmbientOcclusion::ParseQuality(REXCVAR_GET(native_x_renderer_ao));
+    ao.quality = AmbientOcclusion::ParseQuality(GetSettings().ao.Get());
     if (ao.quality != AmbientOcclusion::Quality::kOff) {
-      std::string views = REXCVAR_GET(native_x_renderer_views);
+      std::string views = GetSettings().views.Get();
       bool hooks = views == "hooks" || (views != "auto" && profile.view_hooks);
-      double radius = REXCVAR_GET(native_x_renderer_ao_radius);
+      double radius = GetSettings().ao_radius.Get();
       ao.radius = float(radius > 0.0 ? radius : profile.ao_radius);
-      ao.strength = float(REXCVAR_GET(native_x_renderer_ao_strength));
-      ao.bright = float(REXCVAR_GET(native_x_renderer_ao_bright));
-      ao.debug = REXCVAR_GET(native_x_renderer_ao_debug);
-      ao.spare_translucent = REXCVAR_GET(native_x_renderer_ao_spare_translucent);
-      ao.denoise_passes = std::clamp(REXCVAR_GET(native_x_renderer_ao_denoise), 0, 4);
-      ao.denoise_blur = float(std::clamp(REXCVAR_GET(native_x_renderer_ao_denoise_blur), 0.05, 10.0));
-      ao.noise_moves = REXCVAR_GET(native_x_renderer_ao_noise_moves);
+      ao.strength = float(GetSettings().ao_strength.Get());
+      ao.bright = float(GetSettings().ao_bright.Get());
+      ao.debug = GetSettings().ao_debug.Get();
+      ao.spare_translucent = GetSettings().ao_spare_translucent.Get();
+      ao.denoise_passes = std::clamp(GetSettings().ao_denoise.Get(), 0, 4);
+      ao.denoise_blur = float(std::clamp(GetSettings().ao_denoise_blur.Get(), 0.05, 10.0));
+      ao.noise_moves = GetSettings().ao_noise_moves.Get();
       {
-        std::string resolution = REXCVAR_GET(native_x_renderer_ao_resolution);
+        std::string resolution = GetSettings().ao_resolution.Get();
         ao.half = resolution == "half";
         if (resolution != "half" && resolution != "full") {
           REXLOG_WARN("[native_x_renderer] native_x_renderer_ao_resolution \"{}\" unknown: full", resolution);
@@ -3342,10 +3133,10 @@ bool Initialize(const Profile& profile, rex::system::IGraphicsSystem* graphics, 
     }
     // D178: the main 3D view's mip bias, the view found from the draws when nothing else finds it.
     {
-      float bias = float(REXCVAR_GET(native_x_renderer_texture_lod_bias));
-      if (g_temporal) bias += float(REXCVAR_GET(native_x_renderer_upscaler_lod_bias));
+      float bias = float(GetSettings().texture_lod_bias.Get());
+      if (g_temporal) bias += float(GetSettings().upscaler_lod_bias.Get());
       if (bias != 0.0f) {
-        std::string views = REXCVAR_GET(native_x_renderer_views);
+        std::string views = GetSettings().views.Get();
         bool hooks = views == "hooks" || (views != "auto" && profile.view_hooks);
         if (!hooks && !profile.upscale_resolve_caller) {
           REXLOG_WARN("[native_x_renderer] the 3D view's mip bias: the game marks no views and its profile names no "
@@ -3363,7 +3154,7 @@ bool Initialize(const Profile& profile, rex::system::IGraphicsSystem* graphics, 
       }
     }
     // Frame generation (D123): the temporal upscaler's view and motion vectors are its inputs.
-    if (REXCVAR_GET(native_x_renderer_frame_generation)) {
+    if (GetSettings().frame_generation.Get()) {
       if (!g_temporal) {
         REXLOG_WARN("[native_x_renderer] frame generation needs DLSS or FSR 3.1 on (their 3D view and motion vectors): "
                     "off");
@@ -3394,18 +3185,18 @@ bool Initialize(const Profile& profile, rex::system::IGraphicsSystem* graphics, 
   if (g_spatial) {
     g_scaling.Initialize(device->device(), Scaling::Filter::kBilinear, 0.0f);
   } else {
-    g_scaling.Initialize(device->device(), Scaling::ParseFilter(REXCVAR_GET(native_x_renderer_scaling)),
-                         float(REXCVAR_GET(native_x_renderer_sharpness)));
+    g_scaling.Initialize(device->device(), Scaling::ParseFilter(GetSettings().scaling.Get()),
+                         float(GetSettings().sharpness.Get()));
   }
   g_timer.Initialize(device->device());
   g_timer.Begin(device->context());
   g_passes.Initialize(device->device());
   if (g_passes.enabled()) g_passes.FrameBegin(device->context());
   g_device = std::move(device);
-  g_registers = std::make_unique<rex::graphics::RegisterFile>();
+  g_registers = std::make_unique<rex::xenos::RegisterFile>();
   // The renderer's thread (D71), only where the command processor can wait for it before it signals the game
   // (SetSignalGate(nullptr) answers whether it can, and sets nothing).
-  bool threaded = REXCVAR_GET(native_x_renderer_thread);
+  bool threaded = GetSettings().thread.Get();
   if (threaded && !graphics->SetSignalGate(nullptr, nullptr)) {
     REXLOG_WARN("[native_x_renderer] the command processor has no signal gate (SDK patch 0006 missing): the renderer "
                 "runs on the game's render thread");
@@ -3414,7 +3205,7 @@ bool Initialize(const Profile& profile, rex::system::IGraphicsSystem* graphics, 
   // Presenting with the guest's swaps (D86): the renderer's thread, and the command processor's swap counts
   // (SDK patch 0008).
   g_graphics = graphics;
-  if (REXCVAR_GET(native_x_renderer_present_with_swaps)) {
+  if (GetSettings().present_with_swaps.Get()) {
     uint64_t issued = 0, executed = 0;
     if (!threaded) {
       REXLOG_WARN("[native_x_renderer] native_x_renderer_present_with_swaps needs the renderer's own thread: frames "
@@ -3441,13 +3232,13 @@ bool Initialize(const Profile& profile, rex::system::IGraphicsSystem* graphics, 
     // D142: each signal told the submission it came in (the SDK's change 88), where the SDK can. Occlusion queries
     // still wait for everything (their answer comes from their command), and so do the swaps when frames are shown at
     // their swap (D86: the frame's Present must have run).
-    precise_gate = REXCVAR_GET(native_x_renderer_precise_gate) &&
+    precise_gate = GetSettings().precise_gate.Get() &&
                    graphics->SetSignalGateTagged(
                        [](void*) { return g_queue.SubmissionTag(); },
-                       [](void*, uint64_t tag, rex::system::GpuSignalKind kind) {
-                         const bool everything = kind == rex::system::GpuSignalKind::kOcclusionQuery ||
-                                                 (kind == rex::system::GpuSignalKind::kSwap && g_present_with_swaps);
-                         g_queue.WaitGate(everything || tag == rex::system::kGpuSignalTagUnknown
+                       [](void*, uint64_t tag, GpuSignalKind kind) {
+                         const bool everything = kind == GpuSignalKind::kOcclusionQuery ||
+                                                 (kind == GpuSignalKind::kSwap && g_present_with_swaps);
+                         g_queue.WaitGate(everything || tag == kGpuSignalTagUnknown
                                               ? CommandQueue::kUnknownTag
                                               : tag);
                        },
@@ -3569,7 +3360,7 @@ void OnQueryGetDataLeave(PPCContext& ctx, uint8_t* base) {
   uint64_t samples = 0;
   OcclusionQueries::UseResult result = g_queries.Find(use.use, &samples);
   double waited_ms = -1.0;
-  const double wait_ms = REXCVAR_GET(native_x_renderer_query_wait_ms);
+  const double wait_ms = GetSettings().query_wait_ms.Get();
   if (result == OcclusionQueries::UseResult::kPending && wait_ms > 0) {
     const auto start = std::chrono::steady_clock::now();
     const auto deadline = start + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
@@ -3600,7 +3391,7 @@ void OnQueryGetDataLeave(PPCContext& ctx, uint8_t* base) {
 }
 
 void OnTextureLock(PPCContext& ctx, const uint8_t* base) {
-  if (!REXCVAR_GET(native_x_renderer_read_back_locks)) return;
+  if (!GetSettings().read_back_locks.Get()) return;
   // TextureLock(texture, 0, slice, level, flags): resolves write the base level.
   const uint32_t texture = ctx.r3.u32, level = ctx.r6.u32;
   if (!texture || level) return;
@@ -3760,9 +3551,9 @@ void LogMeasured(uint32_t frame, const Pacing& pacing, const FrameTimer::Result&
 void ExecuteFrameEnd(const Command& c) {
   uint32_t frame = c.frame;
   ++g_frames_presented;
-  g_upload_ahead = REXCVAR_GET(native_x_renderer_upload_ahead);
+  g_upload_ahead = GetSettings().upload_ahead.Get();
   if (g_device) {
-    const uint32_t delay = uint32_t(std::max(0, REXCVAR_GET(native_x_renderer_record_delay)));
+    const uint32_t delay = uint32_t(std::max(0, GetSettings().record_delay.Get()));
     static uint32_t logged_delay = 0;
     if (delay != logged_delay) {
       logged_delay = delay;
@@ -3773,7 +3564,7 @@ void ExecuteFrameEnd(const Command& c) {
     g_device->queue().SetDelay(delay);
     // D162: not while the pass timer measures (native_x_renderer_gpu_passes, read at startup): its state and its
     // timestamps are the renderer's thread's, and with no record thread every operation runs where it is queued.
-    const bool asked = REXCVAR_GET(native_x_renderer_record_thread);
+    const bool asked = GetSettings().record_thread.Get();
     const bool threaded = asked && !g_passes.enabled();
     static bool logged_kept_off = false;
     if (asked && !threaded && !logged_kept_off) {
@@ -3785,13 +3576,12 @@ void ExecuteFrameEnd(const Command& c) {
       g_device->queue().SetThreaded(threaded);
       REXLOG_INFO("[native_x_renderer] record thread (D154): {}", threaded ? "on" : "off");
     }
-    const bool drain = threaded && REXCVAR_GET(native_x_renderer_display_queue_drain);
+    const bool drain = threaded && GetSettings().display_queue_drain.Get();
     if (drain != g_display_drain_on.load(std::memory_order_relaxed)) {
       g_display_drain_on.store(drain, std::memory_order_relaxed);
       REXLOG_INFO("[native_x_renderer] display queue drain (D172): {}", drain ? "on, with V-Sync" : "off");
     }
   }
-  sdk::NextFrame();
   // Render targets and resolved textures unused for a minute are freed (D52): 3600 frames at 60 FPS, and as many
   // more as the frame rate since the last log is above that (D74; at 120 FPS 3600 frames were half a minute). The
   // resolved textures that still hold their resolve, only above native_x_renderer_resolved_memory_mb (D96).
@@ -3803,7 +3593,7 @@ void ExecuteFrameEnd(const Command& c) {
         unused_frames = std::max<uint64_t>(unused_frames, uint64_t(60000.0 * g_pacing.frames / g_pacing.interval_ms));
       }
     }
-    uint64_t keep_bytes = uint64_t(std::max(0, REXCVAR_GET(native_x_renderer_resolved_memory_mb))) << 20;
+    uint64_t keep_bytes = uint64_t(std::max(0, GetSettings().resolved_memory_mb.Get())) << 20;
     Freed targets = g_targets.EndFrame(unused_frames), resolved = g_resolved.EndFrame(unused_frames, keep_bytes);
     if (targets.count || resolved.count) {
       if (g_draw) g_draw->TargetsChanged();
@@ -4062,7 +3852,7 @@ void ExecuteFrameEnd(const Command& c) {
       size_t listed = 0;
       for (const auto& [address, samples] : q.max_samples) {
         if (listed++ == 8) break;
-        max += fmt::format(" {:#x}: {}", address, samples);
+        max += std::format(" {:#x}: {}", address, samples);
       }
       REXLOG_INFO("[native_x_renderer] renderer: frame {}: occlusion queries: {} begun ({} most in a frame, {} over the "
                   "frame's budget), {} ended, {} results arrived for {} addresses (most samples per query:{}{}); {} "

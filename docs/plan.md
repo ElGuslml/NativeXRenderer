@@ -806,6 +806,10 @@ Work left for after the planned phases.
       resolution. At render scales from about 1.42 to 2 (1920x1080: 1.5) a one-pixel test could cover a single host
       pixel, 1 / 2.25 rounded to 0: The Beatles: Rock Band's flares "hidden" in plain view, blinking (2,410 toggles in
       seven windows at 1.5, 150 with D194, 160 at 1.25).
+- [x] SDK 0.13 (D195, 2026-12-07): NativeXRenderer is a Xenos graphics driver of its own (`gpu.driver = native`, a
+      module of the game's executable), its command processor answering the renderer's hooks; the settings
+      `native_x_renderer.*` with the old names as aliases; no fallback to the Xenos path. The Beatles: Rock Band's
+      title, attract mode and a song drawn at 153-159 FPS. Left: the other games, when each moves to SDK 0.13.
 - [x] Occlusion queries submitted at their end (D193, 2026-12-04): with D192, each query's end flushes the frame's
       commands so far, so a slower GPU has measured it when the game asks a frame later (a tester's Radeon RX 570:
       8-29 % "not ready" with D192 alone; the RTX 4070 Ti at 4x render scale: 0 with D193, was up to 84 %).

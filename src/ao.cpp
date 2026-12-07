@@ -19,7 +19,7 @@
 
 #include "glsl.h"
 
-#include <rex/logging.h>
+#include <rex/logging/log_category.h>
 
 #include <algorithm>
 #include <cmath>
@@ -771,8 +771,8 @@ bool AmbientOcclusion::Initialize(IRenderDevice* device, const Settings& setting
               QualityName(settings_.quality), slices, steps,
               settings_.half ? " at half the view's width and height, enlarged by depth (D184)" : "", settings_.radius,
               settings_.strength, settings_.bright,
-              fmt::format("{}, blur {:.2f}{}",
-                          settings_.denoise_passes > 0 ? fmt::format("{} passes (D187)", settings_.denoise_passes)
+              std::format("{}, blur {:.2f}{}",
+                          settings_.denoise_passes > 0 ? std::format("{} passes (D187)", settings_.denoise_passes)
                                                        : std::string("1 pass with a temporal upscaler, 2 without"),
                           settings_.denoise_blur, settings_.noise_moves ? ", the noise changed every frame" : ""),
               settings_.debug ? "; debug: the multiplier in place of the image" : "",

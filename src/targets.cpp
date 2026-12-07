@@ -1,13 +1,17 @@
 // NativeXRenderer - see targets.h.
 
 #include "targets.h"
+#include "sdk.h"
 
 #include "guest_memory.h"
 #include "internal.h"
 
-#include <rex/graphics/pipeline/texture/info.h>
-#include <rex/graphics/xenos.h>
-#include <rex/logging.h>
+#include <rex/xenos/texture.h>
+#include <rex/xenos/format.h>
+#include <rex/xenos/fetch.h>
+#include <rex/xenos/state.h>
+#include <rex/xenos/packet.h>
+#include <rex/logging/log_category.h>
 
 #include "GraphicsAccessories.hpp"
 
@@ -20,7 +24,6 @@
 namespace native_x_renderer {
 
 using namespace Diligent;
-namespace xenos = rex::graphics::xenos;
 
 GuestSurface ReadSurface(const uint8_t* base, uint32_t object, bool depth, const ObjectLayout& layout) {
   GuestSurface s;
@@ -305,10 +308,10 @@ ITextureView* ResolvedTexture::PackedSliceView(IRenderDevice* device, uint32_t s
 }
 
 void ResolvedTextures::Watch(GuestMemory* memory) {
-  if (memory_ && watch_) memory_->memory().UnregisterPhysicalMemoryInvalidationCallback(watch_);
-  watch_ = nullptr;
+  watch_ = {};
   memory_ = memory;
-  if (memory_) watch_ = memory_->memory().RegisterPhysicalMemoryInvalidationCallback(OnMemoryInvalidated, this);
+  listener_.self = this;
+  if (memory_ && internal::Guest().watch) watch_ = internal::Guest().watch->AddWriteListener(listener_);
 }
 
 std::pair<uint32_t, uint32_t> ResolvedTextures::OnMemoryInvalidated(void* context, uint32_t start, uint32_t length,
@@ -335,11 +338,11 @@ std::pair<uint32_t, uint32_t> ResolvedTextures::OnMemoryInvalidated(void* contex
 }
 
 uint8_t* ResolvedTextures::GuestData(uint32_t address) const {
-  return memory_ ? memory_->memory().TranslatePhysical<uint8_t*>(address) : nullptr;
+  return memory_ ? internal::PhysicalPointer(address) : nullptr;
 }
 
 uint64_t ResolvedTextures::HashGuest(const ResolvedTexture& texture) const {
-  const uint8_t* data = memory_ ? memory_->memory().TranslatePhysical<const uint8_t*>(texture.address) : nullptr;
+  const uint8_t* data = memory_ ? internal::PhysicalPointer(texture.address) : nullptr;
   return data && texture.guest_bytes ? XXH3_64bits(data, texture.guest_bytes) : 0;
 }
 
@@ -441,7 +444,7 @@ void ResolvedTextures::ReleasePages(uint32_t address, uint32_t guest_bytes) {
 bool ResolvableFormat(uint32_t texture_format) {
   // DXT, DXN, CTX1 and the like: blocks of 4x4 texels. The formats that read a 32-bit word as several narrower
   // texels (k_32_AS_8, ...) are blocks of one row and may read a resolve.
-  const rex::graphics::FormatInfo* info = rex::graphics::FormatInfo::Get(texture_format);
+  const rex::xenos::FormatInfo* info = rex::xenos::FormatInfo::Get(texture_format);
   return info && info->block_height == 1;
 }
 

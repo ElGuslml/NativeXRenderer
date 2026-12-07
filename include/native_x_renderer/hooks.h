@@ -14,7 +14,7 @@
 
 #pragma once
 
-#include <rex/hook.h>
+#include <rex/ppc/hook.h>
 
 #include <native_x_renderer/native_x_renderer.h>
 

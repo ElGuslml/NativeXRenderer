@@ -14,7 +14,8 @@
 
 #pragma once
 
-#include <rex/graphics/pipeline/shader/spirv_translator.h>
+#include "gpu/xenos/pipeline/shader/spirv_translator.h"
+#include "sdk.h"
 
 #include <array>
 #include <atomic>
@@ -38,9 +39,9 @@
 #include "state.h"
 #include "textures.h"
 
-namespace rex::graphics {
+namespace rex::gpu {
 class RegisterFile;
-}  // namespace rex::graphics
+}  // namespace rex::gpu
 namespace rex::memory {
 class Memory;
 }  // namespace rex::memory
@@ -61,10 +62,10 @@ struct HostTarget;
 
 // The draw in the registers writes its first color target with a blend other than One, Zero, Add (the guest's
 // RB_BLENDCONTROL; D69's host blend for alpha to coverage does not count): it shows what is behind it.
-bool DrawBlendsRt0(const rex::graphics::RegisterFile& regs);
+bool DrawBlendsRt0(const rex::xenos::RegisterFile& regs);
 // The draw in the registers tests depth, writes none, and blends into its first color target: light beams, haze,
 // particles, glows (D188, the ambient occlusion's copies).
-bool DrawIsTranslucent(const rex::graphics::RegisterFile& regs);
+bool DrawIsTranslucent(const rex::xenos::RegisterFile& regs);
 
 class DrawPath {
  public:
@@ -74,8 +75,9 @@ class DrawPath {
   // `registers`: the renderer's copy of the register file (D71), which outlives the draw path.
   // `storage`: where the shaders and pipelines are kept between runs, a path without extension (D42);
   // empty for none.
-  bool Initialize(Device& device, rex::graphics::RegisterFile& registers, rex::memory::Memory& memory,
-                  ResolvedTextures& resolved, const RenderScale& scale, const std::filesystem::path& storage);
+  // The guest's memory is the driver's (internal::Guest).
+  bool Initialize(Device& device, rex::xenos::RegisterFile& registers, ResolvedTextures& resolved,
+                  const RenderScale& scale, const std::filesystem::path& storage);
 
   // Guest memory a draw reads that the game may have reused since the draw was captured (D71): an inline draw's
   // vertices and indices, in the command buffer. `data` holds them as they were.
@@ -98,7 +100,7 @@ class DrawPath {
   // draw's own, and the draws find their data uploaded.
   void SetUploadAhead(void (*callback)()) { upload_ahead_ = callback; }
   // Whether it knew the draw's vertex shader and added its ranges.
-  bool AddDrawRanges(const StateTracker::Program& vertex_program, const rex::graphics::RegisterFile& regs,
+  bool AddDrawRanges(const StateTracker::Program& vertex_program, const rex::xenos::RegisterFile& regs,
                      std::vector<std::pair<uint32_t, uint32_t>>& ranges);
   // D151: the next draw's vertex ranges were requested by its window (AddDrawRanges): it does not request them again.
   void SetRequestedAhead(bool requested) { requested_ahead_ = requested; }
@@ -275,9 +277,9 @@ class DrawPath {
   bool DrawInternal(const StateTracker::Program& vertex_program, const StateTracker::Program& pixel_program,
                     std::span<const Copy> copies, const std::array<HostTarget*, 5>& targets, bool tiled);
   // ShaderCache::Get and GetHostShader through the caches below (D81).
-  rex::graphics::SpirvShader* FindShader(rex::graphics::xenos::ShaderType type, const StateTracker::Program& program,
+  rex::gpu::SPIRVShader* FindShader(rex::xenos::ShaderType type, const StateTracker::Program& program,
                                          bool* new_failure);
-  Diligent::IShader* FindHostShader(rex::graphics::SpirvShader& shader, uint64_t modification, bool& pending);
+  Diligent::IShader* FindHostShader(rex::gpu::SPIRVShader& shader, uint64_t modification, bool& pending);
   // The stored shaders and pipelines (D42): read, then the pipelines created as their shaders get ready.
   void OpenStorage(const std::filesystem::path& storage);
   void PrepareStored();
@@ -286,17 +288,17 @@ class DrawPath {
   // D146: the pipeline the draw binds: its variant for the pixel shader specialized to the system constants just
   // filled, once compiled (requested on first use); the pipeline's own until then.
   Diligent::IPipelineState* ChoosePipeline(Pipeline& pipeline, const PipelineState& state,
-                                           rex::graphics::SpirvShader& pixel_shader, uint64_t pixel_modification);
+                                           rex::gpu::SPIRVShader& pixel_shader, uint64_t pixel_modification);
   // Keeps a draw that moved for DrawObjectMotion (D48).
   struct MotionDraw;
-  void KeepMotionDraw(rex::graphics::SpirvShader& vertex_shader, uint64_t vertex_modification,
+  void KeepMotionDraw(rex::gpu::SPIRVShader& vertex_shader, uint64_t vertex_modification,
                       const PipelineState& state, const uint8_t* previous_constants,
                       const Diligent::Viewport& viewport, const Diligent::Rect& scissor,
                       Diligent::IBuffer* index_buffer, uint64_t index_offset, Diligent::VALUE_TYPE index_type,
                       uint32_t vertex_count, const Mat4d* reprojection);
 
   Device* device_ = nullptr;
-  rex::graphics::RegisterFile* registers_ = nullptr;
+  rex::xenos::RegisterFile* registers_ = nullptr;
   RenderScale scale_;  // D37
   bool aspect_box_ = false;  // D43
   bool wait_for_pipelines_ = false;  // D101
@@ -340,9 +342,9 @@ class DrawPath {
   // Kept between runs (D42).
   std::unique_ptr<PipelineStorage> storage_;
   struct Stored {
-    rex::graphics::SpirvShader* vertex_shader;
+    rex::gpu::SPIRVShader* vertex_shader;
     uint64_t vertex_modification;
-    rex::graphics::SpirvShader* pixel_shader;
+    rex::gpu::SPIRVShader* pixel_shader;
     uint64_t pixel_modification;
     PipelineState state;
   };
@@ -393,7 +395,7 @@ class DrawPath {
   std::vector<MotionDraw> motion_draws_;
   std::vector<uint8_t> motion_data_;  // their constants
   // Kept between draws, as the SDK does: some fields are written only when they apply.
-  rex::graphics::SpirvShaderTranslator::SystemConstants system_constants_{};
+  rex::gpu::SPIRVShaderTranslator::SystemConstants system_constants_{};
   // The render targets the last draw bound (RT0-3, depth), so that a draw with the same ones does not
   // bind them again: DiligentCore puts a barrier after every transition out of a writable state, even to
   // the same state, and the barrier ends the render pass (D30).
@@ -414,12 +416,12 @@ class DrawPath {
   struct ShaderEntry {
     uint64_t hash = 0;
     uint32_t type = UINT32_MAX;
-    rex::graphics::SpirvShader* shader = nullptr;
+    rex::gpu::SPIRVShader* shader = nullptr;
   };
   std::array<ShaderEntry, 256> shader_entries_{};
   void (*upload_ahead_)() = nullptr;  // D98
   struct HostShaderEntry {
-    const rex::graphics::SpirvShader* shader = nullptr;
+    const rex::gpu::SPIRVShader* shader = nullptr;
     uint64_t modification = 0;
     Diligent::IShader* host = nullptr;
   };
