@@ -24,6 +24,10 @@ namespace native_x_renderer::renderer {
 // `native_window`: the game's window (an HWND), which the renderer presents to through its own swap chain.
 bool Initialize(const Profile& profile, GpuHooks* graphics, void* native_window,
                 const std::filesystem::path& cache_root);
+// The title ends (the native driver's DetachTitle, after the game's threads and before the command processor stop;
+// D196): the renderer's thread stops and the draw path goes, with the guest memory's write listeners it holds, which
+// the SDK waits for before the title's memory goes. The device and its swap chain stay until the process ends.
+void DetachTitle();
 // The SDK's ImGui overlays of the frame (the driver's RenderOverlays, on the SDK's present thread): recorded, and drawn
 // over the renderer's next presented frame.
 void RecordOverlays(ImDrawData& draw_data);

@@ -101,6 +101,11 @@ bool internal::Start(const Profile& profile, GpuHooks* graphics, void* native_wi
   return g_renderer;
 }
 
+void internal::Stop() {
+  detail::g_hooks_active = false;
+  if (g_renderer) renderer::DetachTitle();
+}
+
 bool Renders() { return g_renderer; }
 
 double AspectFactor() { return g_renderer ? renderer::AspectFactor() : 1.0; }

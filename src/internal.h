@@ -42,6 +42,9 @@ GuestContext& Guest();
 // command processor's hooks and the game's window (an HWND). Returns whether the renderer started.
 bool Start(const Profile& profile, GpuHooks* graphics, void* native_window,
            const std::filesystem::path& cache_root);
+// The native driver's DetachTitle, before the command processor stops (D196): the hooks report nothing more, and the
+// renderer lets go of the guest's memory.
+void Stop();
 
 // A key that runs a debug action (the trace's F9, the observer's F10): the old SDK's rex::ui::RegisterBind. The
 // native driver listens to the window's keys and passes each key press to OnHotkey (hotkeys.cpp), which returns

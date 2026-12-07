@@ -6969,3 +6969,25 @@ error in the log.
 
 **Revisit if:** the SDK exposes a public way to extend a Xenos driver; a game needs the Xenos path when the renderer
 cannot start (the fallback would be a second driver chosen by the app).
+
+## D196 — The title's end lets go of the guest's memory: closing the game no longer hangs (2026-12-07, Gustavo)
+
+**Decision:** the native driver's `DetachTitle` stops the renderer's thread and destroys its draw path before the
+command processor stops (`internal::Stop`, `renderer::DetachTitle`), then forgets the guest's memory and its watch.
+The device and its swap chain stay until the process ends, as before.
+
+**Why:** with D195 every normal close hung: the window's close, Alt+F4 or the quit prompt's A, at the title or in a
+song (Gustavo's run: "not responding", closed by Windows after 15 s; reproduced, the main thread's stack in
+`TitleContext::Detach`). SDK 0.13's unload waits until every write listener a driver took from the title's context
+is released, and the draw path held three: the guest memory's mirror (the SDK's `SharedMemory`), the primitive
+processor (the SDK's `PrimitiveProcessor`) and the resolved textures' watch (D70). They lived until the process's
+static destructors. The old SDK did not wait for them. My D195 tests always killed the process.
+
+**How:** the renderer's thread stops after the command it runs (`CommandQueue::Stop`, the one at exit before); the
+command processor's gate waits return once it has stopped, and its poller no longer reads the command processor's
+swap counts (`g_graphics` cleared). The hooks report nothing more (`g_hooks_active` off). The Beatles: Rock Band
+(windowed, NativeXRenderer): the window closed in a song exits in 0.5 s, at the title in 2.6 s, the quit prompt's A
+in 0.3 s, each with exit code 0, no crash.
+
+**Revisit if:** a title is launched again in the same process (the app's "Restart" after a title exit): `AttachTitle`
+would start a second renderer on the same window.

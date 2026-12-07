@@ -810,6 +810,9 @@ Work left for after the planned phases.
       module of the game's executable), its command processor answering the renderer's hooks; the settings
       `native_x_renderer.*` with the old names as aliases; no fallback to the Xenos path. The Beatles: Rock Band's
       title, attract mode and a song drawn at 153-159 FPS. Left: the other games, when each moves to SDK 0.13.
+- [x] The title's end lets go of the guest's memory (D196, 2026-12-07): with D195 every normal close of the game
+      hung in the SDK's unload, which waits for the draw path's write listeners; the driver's DetachTitle stops
+      the renderer's thread and destroys the draw path first. The Beatles: Rock Band closes in 0.3-2.6 s.
 - [x] Occlusion queries submitted at their end (D193, 2026-12-04): with D192, each query's end flushes the frame's
       commands so far, so a slower GPU has measured it when the game asks a frame later (a tester's Radeon RX 570:
       8-29 % "not ready" with D192 alone; the RTX 4070 Ti at 4x render scale: 0 with D193, was up to 84 %).

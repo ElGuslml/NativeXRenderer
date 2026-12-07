@@ -2790,6 +2790,18 @@ void CapturePresent(StateTracker& tracker, const uint8_t* base) {
 
 }  // namespace
 
+void DetachTitle() {
+  // The game's threads have stopped: no command comes after the ones queued. The thread stops first, the command
+  // processor next (the driver's base): its gate's waits return once the thread has stopped, and the thread's poller
+  // reads the command processor's swap counts.
+  g_queue.Stop();
+  g_graphics = nullptr;
+  // The guest memory's mirror, the primitive processor and the resolved textures' watch each hold a write listener of
+  // the title's context, which the SDK's unload waits for (D196).
+  g_draw.reset();
+  g_resolved.Watch(nullptr);
+}
+
 void RecordOverlays(ImDrawData& draw_data) {
   if (!g_device || !g_device->swap_chain()) return;
   const auto& desc = g_device->swap_chain()->GetDesc();

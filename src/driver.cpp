@@ -303,7 +303,13 @@ class NativeDriver final : public gpu::XenosGraphicsDriverBase, public rex::ui::
 
   void DetachTitle() override {
     listener_ = {};
+    // D196: the renderer lets go of the guest's memory before the command processor stops and before the SDK's unload
+    // waits for the title context's write listeners; then nothing reads the guest's memory or its watch.
+    internal::Stop();
     XenosGraphicsDriverBase::DetachTitle();
+    internal::GuestContext& guest = internal::Guest();
+    guest.memory = nullptr;
+    guest.watch = nullptr;
   }
 
   // The renderer presents through its own swap chain: the SDK's presents only carry its overlays.
