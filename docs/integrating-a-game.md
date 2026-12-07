@@ -66,6 +66,16 @@ Its offset, and the order of the dirty masks, change between XDK versions: read 
       `potcawe::NativeXRendererProfile()`).
 - [ ] `native_x_renderer::Initialize(profile, runtime()->graphics_system())` in the app's `OnPostSetup()`, before
       the guest starts.
+- [ ] On the ReXGlue SDK 0.13 (the `feat/sdk-0.13` line, D195) NativeXRenderer is the graphics driver `native`
+      instead, served by a module of the game's executable, and `Initialize` is not called. In the `TitleApp`
+      subclass (The Beatles: Rock Band's `src/tbrb_app.h` is the example):
+      - `OnConfigure`: `native_x_renderer::RegisterSettings(settings)` (the `native_x_renderer.*` settings, the old
+        flat names as aliases) and `native_x_renderer::SetProfile(profile)` (the profile outlives the run);
+      - `OnRegisterModules`: `native_x_renderer::RegisterModules(modules)`;
+      - the game's own option code locks `gpu.driver = native` while `native_x_renderer.enabled` is on (TBRB's
+        `src/options.cpp`); there is no fallback to the Xenos path if Vulkan does not start;
+      - the tool modes (`ToolModeRequested`, `RunToolMode`: the launcher's "Compiling shaders", the pipeline list) run
+        from `GetRequirements` (every driver locked to `none`, no window) and `OnInit`.
 - [ ] Defaults in the game's startup code: `native_x_renderer` off until parity. POTCAWE turned it on after
       its long sessions (D56).
 
