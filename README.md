@@ -1,179 +1,292 @@
 # NativeXRenderer
 
 <p align="center">
+  <a href="https://github.com/ElGuslml/NativeXRenderer/tags"><img alt="Version" src="https://img.shields.io/github/v/tag/ElGuslml/NativeXRenderer?sort=semver&label=version&style=for-the-badge"></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue?style=for-the-badge"></a>
   <a href="https://discord.gg/XQtM5TmNs8"><img alt="Discord: join the server" src="https://img.shields.io/badge/Discord-Join%20the%20server-5865F2?style=for-the-badge&logo=discord&logoColor=white"></a>
+  <a href="https://ko-fi.com/elguslml"><img alt="Ko-fi: support me" src="https://img.shields.io/badge/Ko--fi-Support%20me-FF5E5B?style=for-the-badge&logo=kofi&logoColor=white"></a>
 </p>
 
-A native renderer for Xbox 360 games statically recompiled with the [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk).
+<p align="center">
+  <a href="https://github.com/ElGuslml/ElGusRecomps"><img alt="My other work: ElGus Recomps" src="https://img.shields.io/badge/My%20other%20work-ElGus%20Recomps-2f6b45?style=for-the-badge&logo=github"></a>
+</p>
 
-ReXGlue normally emulates the Xbox 360 GPU (Xenos): it executes the PM4 command stream that the game's
-Direct3D library writes, and emulates the 10 MB of EDRAM, its resolves and its tiling on the host GPU.
-NativeXRenderer works one level higher. Every Xbox 360 game links Microsoft's XDK Direct3D library into its
-executable. NativeXRenderer hooks that library's entry points (draws, clears, resolves, swap…) and draws each
-call directly on the host GPU through [DiligentCore](https://github.com/DiligentGraphics/DiligentCore)
-(Vulkan). The game's code stays unchanged, and the SDK's Xenos emulation remains available as the fallback.
+**A native Vulkan renderer for Xbox 360 games statically recompiled with the [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk).**
+
+Every Xbox 360 game links Microsoft's XDK Direct3D library into its executable. NativeXRenderer hooks that library's
+entry points (draws, clears, resolves, Present) and draws each call directly on the host GPU through
+[DiligentCore](https://github.com/DiligentGraphics/DiligentCore) (Vulkan). The ReXGlue SDK's own renderer emulates the
+console's GPU (Xenos) instead: its command stream, its 10 MB of EDRAM, its resolves and its tiling.
+
+The game's code stays unchanged. NativeXRenderer is a graphics driver the game selects (`gpu.driver = native`), and the
+SDK's Xenos emulation remains available as the other choice.
 
 > [!NOTE]
-> **Status, 2026-10-15: POTCAWE's default renderer (D56).** Phase 4 (POTCAWE polish) is done, and
-> Phase 5 (temporal techniques) is in progress.
-> - **What it draws:** the game on DiligentCore (Vulkan), with the game's textures, occlusion queries and
->   display gamma.
-> - **Beyond the console:** any resolution and aspect ratio, SMAA, FXAA, NVIDIA DLAA or AMD FSR 3.1, AMD FSR 1 or
->   NVIDIA Image Scaling for a lower internal resolution, and a persistent pipeline cache.
-> - **Cost:** 38–56 % less of the GPU than the Xenos path at the same resolution.
-> - **Long sessions:** an hour at 60 FPS, with the memory in use bounded.
-> - **The Xenos path** stays as the alternative and the fallback.
->
-> The game's D3D layer is mapped, and the observer rebuilds the GPU state of 100 % of the draws from the D3D
-> device. The first game is Pirates of the Caribbean: At World's End
-> ([PiratesAtWorldsEndRecomp](https://github.com/ElGuslml/PiratesAtWorldsEndRecomp), which uses this
-> repository as a submodule). The next planned games are Ghost Recon Advanced Warfighter (GRAWRecomp) and
-> Kameo (KameoRecomp). The work plan is [`docs/plan.md`](docs/plan.md).
+> This README describes **NativeXRenderer 0.12**, the `main` branch, for the ReXGlue SDK 0.13. Projects on the SDK's
+> older `recomp` branch use the [`0.11.x`](https://github.com/ElGuslml/NativeXRenderer/tree/0.11.x) branch and its README.
 
-## Why
+## Features
 
-Emulating Xenos faithfully costs host GPU time that the game never asked for. Measured in POTCAWE at a
-2×2 render scale on an RTX 4070 Ti ([`docs/plan.md`](docs/plan.md#baseline-to-beat)):
+- **Any resolution and aspect ratio.** Nothing is tied to the console's 720p or its EDRAM layout. That includes
+  ultrawide, a render scale that is not a whole multiple, and the post-processing's reduced copies kept at 1x where a
+  game needs it.
+- **Antialiasing and upscaling:**
+  - SMAA and FXAA;
+  - NVIDIA DLAA;
+  - AMD FSR 1 and NVIDIA Image Scaling for a lower internal resolution, with sharpening (AMD CAS, RCAS, NIS).
+- **Experimental (not finished):**
+  - DLSS and FSR 3.1 upscaling modes;
+  - AMD FSR 3.1 frame generation.
+- **Ambient occlusion.** Its own, based on XeGTAO, on the game's main 3D view.
+- **No shader compilation stutter.** A persistent pipeline cache, and a pipeline list shipped beside the game and
+  compiled before it starts. Graphics pipeline libraries are used where the driver supports them.
+- **Faithful output.** The game's own textures, occlusion queries (answered per use, as the console does), display
+  gamma, and resolves the game's CPU reads back.
+- **Texture replacements.**
+- **Presentation control.** V-Sync modes for a window and for fullscreen, NVIDIA's Vulkan present method for the
+  game's executable, and the SDK's overlays (dialogs, achievements) drawn over the frame.
+- **Diagnostics.** A lost Vulkan device logs the driver's fault report (`VK_EXT_device_fault`). The startup log names
+  the version, the commit and the machine.
+- **Bring-up tools.** A call trace and a draw-state observer for mapping a new game ([below](#bring-up-tools)).
 
-- About a third of the remaining frame is the emulation itself:
-  - copies between host render targets that alias the same EDRAM;
-  - resolves dumped into an EDRAM buffer and copied back to guest memory;
-  - textures reloaded from those resolves.
-- The game draws its scene twice per frame (two EDRAM tiles), because 1280×720 with 2× MSAA does not fit
-  in 10 MB. On the PC that limit does not exist, but an emulator has to replay what the console did.
-- The render resolution can only be a whole multiple of the game's (2×, 3×), because the EDRAM layout is
-  emulated.
-
-A renderer that sees the game's Direct3D calls instead of the GPU's commands has none of these costs:
-- a render target is a host texture;
-- a resolve is a reference to that texture;
-- a tiled scene is drawn once;
-- the resolution is whatever the window needs.
-
-The estimate for POTCAWE at 2×2 is 20–35 % less GPU time per frame: the most with the original 2× MSAA,
-the least with antialiasing off. See
-[`docs/architecture.md`](docs/architecture.md#expected-gains) for how that number was derived.
+Measured against the SDK's Xenos path in the first game, *Pirates of the Caribbean: At World's End*, at the same
+resolution on an RTX 4070 Ti: **38-56 % less GPU time**. The scene is drawn once instead of once per EDRAM tile; a
+resolve is a reference to a texture, not a copy through guest memory; and no copies keep emulated EDRAM in sync. How the
+numbers were measured: [`docs/plan.md`](docs/plan.md#baseline-to-beat) and
+[`docs/architecture.md`](docs/architecture.md#expected-gains).
 
 ## How it works
 
 ```
  game code (recompiled PPC)
-   │  calls
+   │ calls
    ▼
- XDK D3D entry point (sub_XXXXXXXX)  ── hooked with REX_HOOK_RAW
-   │                                  │
-   │ original body still runs         │ after it returns:
-   ▼                                  ▼
- PM4 packets into the ring          NativeXRenderer reads the D3D device's state
-   │                                (register shadow, constants, fetch constants,
-   ▼                                 shaders, surfaces) and records a host draw
- SDK command processor in                │
- "sync-only" mode: fences,               ▼
- interrupts and queries,            DiligentCore (Vulkan): pipelines from the SDK's
- no host rendering                  SPIR-V translator, host textures and render
-                                    targets, present
+ XDK D3D entry point (sub_XXXXXXXX) ─── hooked (NATIVE_X_RENDERER_HOOK)
+   │                                   │
+   │ the original body still runs      │ after it returns
+   ▼                                   ▼
+ PM4 packets into the ring           NativeXRenderer reads the D3D device's state
+   │                                 (registers, constants, fetch constants,
+   ▼                                  shaders, surfaces) and records a host draw
+ NativeXRenderer's graphics driver        │
+ (gpu.driver = native): the packets       ▼
+ run for synchronization only:       DiligentCore (Vulkan): pipelines from the SDK's
+ fences, interrupts, queries         SPIR-V translator, host textures and render
+                                     targets, its own swap chain
 ```
 
-The game keeps writing its command buffer exactly as on the console. The GPU-side work that only exists
-for synchronization still runs in the SDK: fences, vblank and swap callbacks, the waits of the D3D library.
-Only the drawing moves to NativeXRenderer.
+The game writes its command buffer exactly as on the console, and the work that only exists for synchronization still
+runs: fences, vertical blank and swap callbacks, the D3D library's waits. Only the drawing moves to the host.
+[`docs/architecture.md`](docs/architecture.md) has the design.
+
+What belongs where:
+
+| Layer | Where it lives | Changes with |
+|---|---|---|
+| **Core**: the device, pipelines, shaders, buffers, textures, render targets, resolves, present | this repository | nothing game-specific; shared by every game |
+| **XDK profile**: the D3D entry points' addresses (`NATIVE_X_RENDERER_HOOK`), the layout of the D3D device and of its resource objects (`DeviceLayout`, `ObjectLayout`) | the game's repository | the executable, and the XDK version |
+| **Game integration**: engine-specific behavior (tiling, surface aliasing, the 3D view's start and end, videos) | the game's repository | the game or its engine |
+
+This repository contains no game-specific code or addresses.
+
+## Requirements
+
+**To run:** Windows (x64) and a GPU with a Vulkan driver. DLAA and DLSS need an NVIDIA RTX GPU.
+
+**To build:**
+- the ReXGlue SDK v0.13.1 with ElGuslml/rexglue-sdk's [`feat/sdk-0.13`](https://github.com/ElGuslml/rexglue-sdk/tree/feat/sdk-0.13)
+  changes, which reach into the SDK's private GPU code (`RequestRanges` without the lock, `SkipNextIndexRequest`, the
+  translator's dynamic resolution scale, the texture cache's resolve hook);
+- the SDK's toolchain: LLVM/Clang, Ninja and CMake;
+- a Windows SDK of 10.0.26100 or later, for DLSS;
+- network access when configuring: NVIDIA's DLSS runtime and AMD's FidelityFX runtime are downloaded and checked
+  against their hashes.
+
+DiligentCore is a submodule. NativeXRenderer's patches to it ([`diligent_patches/`](diligent_patches/)) are applied by
+this repository's CMake, and it reuses the SDK's Vulkan headers.
+
+## Getting started
+
+The complete checklist, with how to find a game's D3D entry points and verify them before anything is drawn, is
+[`docs/integrating-a-game.md`](docs/integrating-a-game.md). In short:
+
+**1. Add the repository at a tagged version.**
+
+```sh
+git submodule add https://github.com/ElGuslml/NativeXRenderer.git native_x_renderer
+git -C native_x_renderer checkout v0.12.0
+git submodule update --init --recursive
+```
+
+**2. Build it with the game.** In the game's CMake, after the SDK (`generated/rexglue.cmake`):
+
+```cmake
+add_subdirectory(native_x_renderer)
+target_sources(my_game PRIVATE src/native_x_renderer_my_game.cpp)  # the hooks and the profile
+target_link_libraries(my_game PRIVATE native_x_renderer)
+native_x_renderer_copy_runtime(my_game)  # the DLLs the renderer needs, next to the executable
+```
+
+The hook definitions must be compiled into the executable, not into a static library: the generated functions are
+weak, and a strong definition inside an archive is not guaranteed to be linked. `NATIVE_X_RENDERER_VERSION` holds the
+version for the game's CMake.
+
+**3. Describe the game.** One line per D3D entry point, and a profile with the D3D device's layout for the game's XDK
+version:
+
+```cpp
+#include <native_x_renderer/hooks.h>
+
+NATIVE_X_RENDERER_HOOK(8266C3D8, DrawIndexedVertices)
+NATIVE_X_RENDERER_HOOK(82669C18, SetRenderTarget)
+NATIVE_X_RENDERER_HOOK(82678D40, Resolve)
+// ... the calls in include/native_x_renderer/calls.inc
+
+const native_x_renderer::Profile& NativeXRendererProfile();  // DeviceLayout, ObjectLayout, the game's choices
+```
+
+If a game with the same XDK version is already mapped, its profile is the place to start.
+[`docs/xdk-d3d-reference.md`](docs/xdk-d3d-reference.md) has what is known across XDK versions.
+
+**4. Register it in the app** (`rex::app::TitleApp`):
+
+```cpp
+#include <native_x_renderer/native_x_renderer.h>
+
+rex::Result<void> OnConfigure(rex::SettingsRegistry& settings) override {
+  REX_TRY_VOID(rex::app::TitleApp::OnConfigure(settings));
+  REX_TRY_VOID(native_x_renderer::RegisterSettings(settings));    // the native_x_renderer.* settings
+  native_x_renderer::SetProfile(my_game::NativeXRendererProfile());  // must outlive the run
+  return rex::Ok();
+}
+
+void OnRegisterModules(std::vector<rex::IModule*>& modules) override {
+  rex::app::TitleApp::OnRegisterModules(modules);
+  native_x_renderer::RegisterModules(modules);  // serves gpu.driver = native
+}
+
+rex::AppSysRequirements GetRequirements() const override {
+  if (native_x_renderer::Requested()) {  // native_x_renderer.enabled
+    static_cast<void>(REX_SETTINGS().SetText(rex::SettingLayer::kLock, "gpu.driver", "native"));
+  }
+  return rex::app::TitleApp::GetRequirements();
+}
+```
+
+Log `native_x_renderer::Describe()` at startup. When a launcher's "compiling shaders" step or a pipeline list is asked
+for, `ToolModeRequested()` and `RunToolMode()` run instead of the game.
+
+If the renderer cannot start, the title does not launch and says why: there is no silent fallback to the Xenos path.
+A launcher offers that choice to the player. *The Beatles: Rock Band*
+([TBRBRecomp](https://github.com/ElGuslml/TBRBRecomp): `src/tbrb_app.h`, `src/native_x_renderer_tbrb.cpp`) is a
+complete example.
+
+## Configuration
+
+Every option is a `native_x_renderer.*` setting of the ReXGlue SDK, read from the game's settings file or the command
+line. The names from before SDK 0.13 (`native_x_renderer_*`) are still read as aliases. Each setting's description is in
+[`src/settings.h`](src/settings.h). The ones players change most:
+
+| Setting | Default | What it does |
+|---|---|---|
+| `enabled` | `false` | Draw with NativeXRenderer (`gpu.driver = native`) |
+| `antialiasing` | `smaa` | `smaa`, `fxaa`, `dlaa`, `off`; experimental `dlss_*` and `fsr_*` modes |
+| `resolution_scale` | `0` | Host pixels per game pixel. `0` is the largest scale at which the game's image fits the window or monitor; below 1 is a lower internal resolution |
+| `scaling`, `sharpness` | `bilinear`, `-1` | Upscaling filter (`bilinear`, `fsr`, `nis`) and its sharpening |
+| `ao` | `off` | Ambient occlusion: `low`, `medium`, `high`, `ultra` |
+| `frame_generation` | `false` | AMD FSR 3.1 frame generation (experimental) |
+| `present_mode` | empty (MAILBOX) | `vsync`, `mailbox` or `immediate` |
+| `window_present_mode` | `vsync` | With V-Sync, the mode in a window that does not cover its display (`mailbox` avoids the compositor's stalls) |
+| `nvidia_present_method` | empty | NVIDIA's Vulkan present method for the game's executable: `native`, `dxgi`, `auto` |
+| `texture_replacements` | empty | A folder of images that replace the game's textures, named by their hash |
 
 ## Bring-up tools
 
-Two library features, off by default and free when off, take a new game from "mapped" to "verified" before
-any rendering. See [`docs/architecture.md`](docs/architecture.md#bring-up-tools-trace-and-observer).
+Two features of the library, off by default and free when off, take a new game from "mapped" to "verified" before
+anything is drawn:
 
-| Feature | Turn on | Does |
-|---|---|---|
-| Trace | `--native_x_renderer_trace=true`; F9 dumps a frame | Counts the game's D3D calls per frame; dumps frames call by call with arguments and draw state. |
-| Observer | `--native_x_renderer_verify=true`; F10 verifies a frame | Rebuilds every draw's GPU state from the D3D device and compares it with the SDK command processor's register file (the SDK's draw observer, change 26 of its `recomp` branch). |
+| Feature | Setting | Hotkey | Does |
+|---|---|---|---|
+| Trace | `native_x_renderer.trace` | F9 dumps a frame | Counts the game's D3D calls per frame; dumps a frame call by call, with arguments and draw state |
+| Observer | `native_x_renderer.verify` | F10 verifies a frame | Rebuilds every draw's GPU state from the D3D device and compares it with the packets the command processor executed |
 
-## Layers
+The scripts for indexing the generated code and finding the D3D library's functions are in [`tools/`](tools/README.md).
 
-| Layer | Where it lives | Changes per… |
-|---|---|---|
-| **Core**: device, pipelines, shaders (SDK translator), buffers, textures, render targets, resolves, present | this repository | never; shared by all games |
-| **XDK profile**: addresses of the D3D entry points (`NATIVE_X_RENDERER_HOOK`, [`include/native_x_renderer/hooks.h`](include/native_x_renderer/hooks.h)), layout of the D3D device structure and of the resource objects (`native_x_renderer::DeviceLayout`, `ObjectLayout`) | the game's repository (a hook file and a profile table) | executable, and XDK version |
-| **Game integration**: engine-specific behavior (tiling, surface aliasing tricks, queries, video) | the game's repository | game / engine |
+## Versioning
 
-This repository contains no game-specific code or addresses, so that every game can share it.
+NativeXRenderer is released as tagged versions `vMAJOR.MINOR.PATCH`. [`CHANGELOG.md`](CHANGELOG.md) lists each release
+and what a game must change for it.
 
-## Versions
+- **`MINOR` goes up when the interface a game uses changes.** That interface is the headers in
+  [`include/native_x_renderer/`](include/native_x_renderer/) and the `native_x_renderer.*` settings.
+- **`PATCH` goes up for a release a game takes as it is.**
+- **`MAJOR` stays 0** until that interface is declared stable.
 
-NativeXRenderer is released as tagged versions; [`CHANGELOG.md`](CHANGELOG.md) has each one and what a game must
-change for it. The version is `MAJOR.MINOR.PATCH`: `MINOR` goes up when the interface a game uses changes, `PATCH`
-for a release a game takes as it is. Pin a tag (or a commit of its line), and quote the startup log's line
-(`NativeXRenderer 0.12.0 (v0.12.0-...)`) when reporting a problem.
+Pin a tag. When you report a problem, quote the startup line, for example `NativeXRenderer 0.12.0 (v0.12.0)`.
 
-| Line | Branch | The ReXGlue SDK it builds with |
-|---|---|---|
-| 0.12 | `main` | v0.13.1 with ElGuslml/rexglue-sdk's [`feat/sdk-0.13`](https://github.com/ElGuslml/rexglue-sdk/tree/feat/sdk-0.13) changes (D195) |
-| 0.11 | `0.11.x` | ElGuslml/rexglue-sdk's [`recomp`](https://github.com/ElGuslml/rexglue-sdk/tree/recomp) branch |
+## Projects using NativeXRenderer
 
-## Using it in a game
+| Project | Game |
+|---|---|
+| [TBRBRecomp](https://github.com/ElGuslml/TBRBRecomp) | The Beatles: Rock Band |
+| [RB2Recomp](https://github.com/ElGuslml/RB2Recomp) | Rock Band 2 |
+| [GHWoRRecomp](https://github.com/ElGuslml/GHWoRRecomp) | Guitar Hero: Warriors of Rock |
+| [GH5Recomp](https://github.com/ElGuslml/GH5Recomp) | Guitar Hero 5 |
+| [GHMetalRecomp](https://github.com/ElGuslml/GHMetalRecomp) | Guitar Hero: Metallica |
+| [GHVanHRecomp](https://github.com/ElGuslml/GHVanHRecomp) | Guitar Hero: Van Halen |
+| [GHSmashHRecomp](https://github.com/ElGuslml/GHSmashHRecomp) | Guitar Hero: Smash Hits |
+| [GHAeroRecomp](https://github.com/ElGuslml/GHAeroRecomp) | Guitar Hero: Aerosmith |
+| [KameoRecomp](https://github.com/ElGuslml/KameoRecomp) | Kameo: Elements of Power |
+| [PiratesAtWorldsEndRecomp](https://github.com/ElGuslml/PiratesAtWorldsEndRecomp) | Pirates of the Caribbean: At World's End |
 
-- **Add this repository as a submodule**, for example at `native_x_renderer/`, at a tagged version, with its own
-  submodules: `git submodule update --init --recursive`. DiligentCore is one of them, in `thirdparty/diligent-core`.
-- **In the game's CMake,** after the ReXGlue SDK: `add_subdirectory(native_x_renderer)`, link the
-  `native_x_renderer` target, and call `native_x_renderer_copy_runtime(<game target>)`, which copies the
-  DLLs the renderer needs next to the executable.
-- **Use the SDK its line builds with** as the game's `thirdparty/rexglue-sdk` submodule (the table above):
-  - 0.12: ElGuslml/rexglue-sdk's `feat/sdk-0.13`, the SDK's v0.13.1 with the shared fixes and the changes this
-    library needs inside the SDK's private GPU code (D195);
-  - 0.11: ElGuslml/rexglue-sdk's `recomp` branch, the official SDK's nightly of 2026-10-02 (after v0.10.0, D90) with the
-    shared fixes and the changes this library needs (changes 26-33 in its `RECOMP.md`), one commit each. They were
-    patches in `sdk_patches/` until D89.
-  Its DiligentCore patches ([`diligent_patches/`](diligent_patches/)) are applied by this repository's CMake.
-- **The rest is per game:** the hook file, the profile, the launcher row. See
-  [`docs/integrating-a-game.md`](docs/integrating-a-game.md).
+Using it in your project? Open a pull request to add it.
 
-Requirements: a GPU with a Vulkan driver. NVIDIA DLAA needs an RTX GPU; the DLSS runtime next to the game is NVIDIA's
-310.9.16, downloaded from NVIDIA's [DLSS repository](https://github.com/NVIDIA/DLSS) when configuring and checked by
-its hash (D157). DLSS's model, Transformer or CNN, is `native_x_renderer_dlss_model` (D156). A game calls
-`native_x_renderer::ResetTemporalHistory()` at its camera cuts, so that DLSS and FSR 3.1 do not carry the last shot
-into the next (D158). A game that draws its 3D view over two frames names in its profile the copy that pauses the view
-and the one that ends it, and DLSS and FSR 3.1 run once a pair (D159).
-
-## Documents
+## Documentation
 
 | Document | Contents |
 |---|---|
-| [`CHANGELOG.md`](CHANGELOG.md) | The releases, and what a game changes for each. |
-| [`docs/plan.md`](docs/plan.md) | Work plan: phases, tasks with checkboxes, exit criteria, the baseline to beat, test protocol, risks. |
-| [`docs/architecture.md`](docs/architecture.md) | Design: data flow, components, threading, resolution model, fallback, the hard parts. |
-| [`docs/xdk-d3d-reference.md`](docs/xdk-d3d-reference.md) | What is known about the XDK Direct3D library across games, and how to find its entry points in a new executable. |
-| [`docs/integrating-a-game.md`](docs/integrating-a-game.md) | Checklist for adding NativeXRenderer to another ReXGlue game. |
-| [`docs/performance.md`](docs/performance.md) | Where the CPU and GPU time goes, what is still taken from the SDK, the ring (D5), techniques of other recompilations, and what to do next. |
-| [`docs/decisions.md`](docs/decisions.md) | Decision log: what was decided, when and why. |
-| [`docs/credits.md`](docs/credits.md) | Credits and licenses. |
-| [`tools/README.md`](tools/README.md) | The analysis scripts for bringing up a game: index the generated code, find the PM4 builders, summarize functions, read trace dumps. |
+| [`CHANGELOG.md`](CHANGELOG.md) | The releases, and what a game changes for each |
+| [`docs/integrating-a-game.md`](docs/integrating-a-game.md) | The checklist for adding NativeXRenderer to a game |
+| [`docs/xdk-d3d-reference.md`](docs/xdk-d3d-reference.md) | The XDK Direct3D library across versions, and how to find its entry points in a new executable |
+| [`docs/architecture.md`](docs/architecture.md) | The design: data flow, components, threads, the resolution model |
+| [`docs/performance.md`](docs/performance.md) | Where the CPU and GPU time goes, and what is left to gain |
+| [`docs/decisions.md`](docs/decisions.md) | The decision log (`Dn`): what was decided, when and why |
+| [`docs/plan.md`](docs/plan.md) | The work plan and its phases |
+| [`tools/README.md`](tools/README.md) | The analysis scripts for bringing up a game |
 
-The game-side document for POTCAWE (its D3D map, engine behavior and measurements) is
-[`docs/native-x-renderer-potcawe.md`](https://github.com/ElGuslml/PiratesAtWorldsEndRecomp/blob/main/docs/native-x-renderer-potcawe.md)
-in PiratesAtWorldsEndRecomp. Paths in these documents that are not in this repository (`src/`,
-`launcher/`, `docs/native-x-renderer-potcawe.md`, `tools/`, `local_docs/`) are that repository's, or its
-author's local notes.
+Some documents refer to paths in the games' repositories (`src/`, `launcher/`, `docs/native-x-renderer-<game>.md`).
+Those are the games' own.
 
 ## Contributing
 
-- Pull requests target `main`. A fix that games on the 0.11 line need is also proposed for `0.11.x`.
-- A pull request writes its decisions as `D-next: <title>` (`D-next-2`, ... for several), in
-  [`docs/decisions.md`](docs/decisions.md) and in code comments. The numbers are given at merge, in the order merged.
-- New behavior is off by default (a cvar or a profile field) and changes nothing for a game that does not set it.
-  Game-specific code and addresses stay in the game's repository.
-- How the games and their submodules move together (feature branches, merges into `dev`): GHWoRRecomp's
-  [`docs/development.md`](https://github.com/ElGuslml/GHWoRRecomp/blob/dev/docs/development.md#contributing-branches-and-pull-requests).
+- Pull requests target `main`.
+- Write a decision as `D-next: <title>` (`D-next-2`, ... for several), in
+  [`docs/decisions.md`](docs/decisions.md) and in the code's comments. It gets its number when merged.
+- New behavior is off by default, behind a setting or a profile field, and changes nothing for a game that does not ask
+  for it.
+- Game-specific code and addresses stay in the game's repository. A callback a game needs is added to the core in a
+  general form.
+- If you keep a copy of this repository with your own changes, number your decisions apart from this log. Quote a
+  version or a commit when you refer to this repository's work.
+
+## Support
+
+If NativeXRenderer helps your project, you can support the work on [Ko-fi](https://ko-fi.com/elguslml) ☕.
+
+My other work, the Xbox 360 games I have recompiled for PC, is at [ElGus Recomps](https://github.com/ElGuslml/ElGusRecomps).
 
 ## Credits
 
-The approach of replacing the D3D layer of a recompiled Xbox 360 game comes from
-[Unleashed Recompiled](https://github.com/hedge-dev/UnleashedRecomp). Its application on top of ReXGlue
-with DiligentCore comes from [Hell's Gate](https://github.com/florinp93/hells-gate-recomp) (Dante's
-Inferno), whose design documents shaped this one. No code was taken from either project. Full credits:
-[`docs/credits.md`](docs/credits.md).
+NativeXRenderer is written by Gustavo Garcia ([@ElGuslml](https://github.com/ElGuslml)).
+
+The idea of replacing the D3D layer of a recompiled Xbox 360 game comes from
+[Unleashed Recompiled](https://github.com/hedge-dev/UnleashedRecomp). Doing it on top of ReXGlue with DiligentCore
+comes from [Hell's Gate](https://github.com/florinp93/hells-gate-recomp) (Dante's Inferno), whose design documents
+shaped this one. No code was taken from either project. Full credits are in [`docs/credits.md`](docs/credits.md).
 
 ## License
 
-MIT for NativeXRenderer's own code (see [`LICENSE`](LICENSE)). DiligentCore, NVIDIA DLSS, SMAA, AMD FSR 1, CAS and
-FidelityFX (FSR 3.1), NVIDIA Image Scaling and the parts of the ReXGlue SDK it compiles keep their own licenses: see
-[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+NativeXRenderer's own code is under the MIT license ([`LICENSE`](LICENSE)), copyright Gustavo Garcia
+([@ElGuslml](https://github.com/ElGuslml)). DiligentCore, NVIDIA DLSS, SMAA, AMD FSR 1,
+CAS and FidelityFX (FSR 3.1), NVIDIA Image Scaling, XeGTAO and the parts of the ReXGlue SDK it compiles keep their own
+licenses: see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
