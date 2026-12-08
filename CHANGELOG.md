@@ -6,8 +6,8 @@ A version is `MAJOR.MINOR.PATCH` ([`include/native_x_renderer/version.h`](includ
 
 - **`MAJOR.MINOR` is the interface a game uses.** That interface is the headers in
   [`include/native_x_renderer/`](include/native_x_renderer/) (the hooks, the calls, the profile, the setup calls) and the
-  `native_x_renderer.*` settings. `MINOR` goes up whenever that interface changes. `MAJOR` stays 0 until the interface is
-  declared stable.
+  public `native_x_renderer.*` settings, as [`docs/public-interface.md`](docs/public-interface.md) lists them. `MINOR`
+  goes up whenever that interface changes. `MAJOR` stays 0 until the interface is declared stable.
 - **`PATCH` goes up for a release that a game takes without changing its side.**
 
 Each release is a git tag `vX.Y.Z`. The game's log names the version and the commit at the start, for example
@@ -24,6 +24,16 @@ same numbers to other decisions.
 
 New work goes to `main`. A fix also goes to `0.11.x`, as a `PATCH` release there, while games that need it are still on
 that line.
+
+## Unreleased
+
+### Documentation
+
+- [`docs/public-interface.md`](docs/public-interface.md): what a game may depend on. The headers, the profile and the
+  settings are split into public ones (player options, game choices, tool modes), internal switches and diagnostics
+  (D199).
+- [`CONTRIBUTING.md`](CONTRIBUTING.md), and GitHub templates for bug reports, integration help, feature requests and
+  pull requests.
 
 ## 0.12.0 (2026-12-08)
 

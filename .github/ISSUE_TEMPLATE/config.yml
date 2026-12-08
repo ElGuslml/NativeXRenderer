@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions and discussion (Discord)
+    url: https://discord.gg/XQtM5TmNs8
+    about: For quick questions, or to talk about a larger change before writing it.
+  - name: Integration guide
+    url: https://github.com/ElGuslml/NativeXRenderer/blob/main/docs/integrating-a-game.md
+    about: The checklist for bringing up NativeXRenderer in a recompiled game.

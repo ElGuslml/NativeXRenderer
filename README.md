@@ -185,7 +185,8 @@ complete example.
 
 Every option is a `native_x_renderer.*` setting of the ReXGlue SDK, read from the game's settings file or the command
 line. The names from before SDK 0.13 (`native_x_renderer_*`) are still read as aliases. Each setting's description is in
-[`src/settings.h`](src/settings.h). The ones players change most:
+[`src/settings.h`](src/settings.h), and which ones are public in [`docs/public-interface.md`](docs/public-interface.md).
+The ones players change most:
 
 | Setting | Default | What it does |
 |---|---|---|
@@ -218,7 +219,8 @@ NativeXRenderer is released as tagged versions `vMAJOR.MINOR.PATCH`. [`CHANGELOG
 and what a game must change for it.
 
 - **`MINOR` goes up when the interface a game uses changes.** That interface is the headers in
-  [`include/native_x_renderer/`](include/native_x_renderer/) and the `native_x_renderer.*` settings.
+  [`include/native_x_renderer/`](include/native_x_renderer/) and the public `native_x_renderer.*` settings:
+  [`docs/public-interface.md`](docs/public-interface.md) says what is public and what is internal.
 - **`PATCH` goes up for a release a game takes as it is.**
 - **`MAJOR` stays 0** until that interface is declared stable.
 
@@ -246,6 +248,8 @@ Using it in your project? Open a pull request to add it.
 | Document | Contents |
 |---|---|
 | [`CHANGELOG.md`](CHANGELOG.md) | The releases, and what a game changes for each |
+| [`docs/public-interface.md`](docs/public-interface.md) | What a game may depend on: the headers, the profile, the public settings |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) | How to report a problem and send a change |
 | [`docs/integrating-a-game.md`](docs/integrating-a-game.md) | The checklist for adding NativeXRenderer to a game |
 | [`docs/xdk-d3d-reference.md`](docs/xdk-d3d-reference.md) | The XDK Direct3D library across versions, and how to find its entry points in a new executable |
 | [`docs/architecture.md`](docs/architecture.md) | The design: data flow, components, threads, the resolution model |
@@ -259,15 +263,14 @@ Those are the games' own.
 
 ## Contributing
 
+Bug reports, integration questions and pull requests are welcome: [`CONTRIBUTING.md`](CONTRIBUTING.md) says what a
+report needs and what a change must keep true. In short:
 - Pull requests target `main`.
-- Write a decision as `D-next: <title>` (`D-next-2`, ... for several), in
-  [`docs/decisions.md`](docs/decisions.md) and in the code's comments. It gets its number when merged.
-- New behavior is off by default, behind a setting or a profile field, and changes nothing for a game that does not ask
-  for it.
-- Game-specific code and addresses stay in the game's repository. A callback a game needs is added to the core in a
-  general form.
-- If you keep a copy of this repository with your own changes, number your decisions apart from this log. Quote a
-  version or a commit when you refer to this repository's work.
+- No game-specific code or addresses in this repository.
+- New behavior is off by default.
+- Decisions are written as `D-next` entries in [`docs/decisions.md`](docs/decisions.md).
+- If you keep a copy with your own changes, number your decisions apart from this log, and send back what is not
+  specific to your game.
 
 ## Support
 

@@ -7051,3 +7051,44 @@ only, so a new commit rebuilds one file. `ghmetal` and the feature branches alre
 Gustavo removes them.
 
 **Revisit if:** the games move to SDK 0.13 and nothing needs `0.11.x`; the interface is declared stable (1.0).
+
+## D199 — The public interface written down; CONTRIBUTING and GitHub templates (2026-12-08, Gustavo)
+
+**Decision:** `docs/public-interface.md` says what a game, a launcher or another project may depend on. D198's
+"interface" is exactly that, so `MINOR` goes up when it changes:
+- **The headers:**
+  - everything in `namespace native_x_renderer`;
+  - `NATIVE_X_RENDERER_HOOK`;
+  - the call names (not the `Call` enum's values);
+  - the version macros.
+- **The profile's structures.** New fields come with a default that keeps the old behavior, and are set by name.
+- **The settings,** in five groups:
+  - public: the player options (24), the game choices (23), the tool modes (3);
+  - internal switches (14): the old path's switch may go in a release that removes the old path, noted in the
+    changelog;
+  - diagnostics (14): they may change in any release.
+
+The interface is source compatibility only: there is no binary interface, and the library is built with the game.
+
+`CONTRIBUTING.md` explains how to report a problem and send a change:
+- the startup line, the game, the GPU and driver, whether the Xenos path shows the same problem, the log;
+- the rules a change keeps;
+- `D-next` entries, a line under `## Unreleased` in `CHANGELOG.md`, what to test;
+- what a project with its own copy should do;
+- the release steps.
+
+GitHub forms for bug reports, integration help and feature requests, and a pull request template. Blank issues are off,
+and the Discord server and the integration guide are offered instead.
+
+**Why:** D198 promised `MINOR` for "the native_x_renderer.* settings", 78 of them. Holding all of them would forbid
+removing a switch kept only to compare an old path, and would cover the trace's and the observer's knobs. A project
+outside could not tell which settings it may ship in its configuration. Reports from other projects (Phase 8) need the
+startup line, the line and the Xenos comparison to be actionable.
+
+**How:** the five groups list every setting of `src/settings.h`, each once; a check script compared them while writing.
+A new setting is listed in the same pull request. Two stale comments that named `Initialize()` (gone in 0.12) were
+corrected in `native_x_renderer.h` and `hooks.h`. The README's Contributing section is a summary that points to
+`CONTRIBUTING.md`.
+
+**Revisit if:** a game ships an internal switch or a diagnostic in its configuration for a reason (move it to a public
+group); the interface is declared stable (1.0).

@@ -314,8 +314,8 @@ bool Renders();
 
 // How much wider the rendered image is than the game's (output aspect ratio over the game's), when
 // NativeXRenderer fills an output that is not 16:9 (Profile::widens_cameras, D43): above 1 for a wider output,
-// below 1 for a taller one. The game's camera hooks widen its 16:9 views by it. 1 otherwise. Fixed at
-// Initialize.
+// below 1 for a taller one. The game's camera hooks widen its 16:9 views by it. 1 otherwise. Fixed when the
+// renderer starts.
 double AspectFactor();
 
 // Whether the draws from now on are a 2D layer laid out for the game's aspect ratio (a HUD, menus, a video

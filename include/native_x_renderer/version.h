@@ -1,8 +1,8 @@
 // NativeXRenderer's version (CHANGELOG.md, docs/decisions.md D198). CMakeLists.txt reads the three numbers from the
 // lines below: keep their form.
 //
-// MAJOR.MINOR is the interface a game uses: include/native_x_renderer/ (the hooks, the calls, the profile and the setup
-// calls) and the native_x_renderer.* settings. MINOR goes up when that interface changes (added, removed or changed),
+// MAJOR.MINOR is the interface a game uses (docs/public-interface.md, D199): include/native_x_renderer/ and the public
+// native_x_renderer.* settings. MINOR goes up when that interface changes (added, removed or changed),
 // MAJOR stays 0 until the interface is declared stable. PATCH goes up for a release that a game takes without changing
 // its side. Each release is a tag vMAJOR.MINOR.PATCH.
 
