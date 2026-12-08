@@ -14,6 +14,33 @@
 # SDK's Vulkan-Headers, SPIRV-Headers and xxHash targets instead of defining its own.
 
 # ---------------------------------------------------------------------------------------------------
+# The version (include/native_x_renderer/version.h, CHANGELOG.md, D198): NATIVE_X_RENDERER_VERSION for the game's
+# CMake, and the commit as `git describe` names it (NATIVE_X_RENDERER_REVISION, in the startup log's line), read when
+# the build is configured. Not a git checkout (a copy inside another repository): the version alone.
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/include/native_x_renderer/version.h" _nxr_version_lines
+    REGEX "^#define NATIVE_X_RENDERER_VERSION_(MAJOR|MINOR|PATCH) [0-9]+$")
+foreach(_nxr_line IN LISTS _nxr_version_lines)
+  string(REGEX MATCH "_(MAJOR|MINOR|PATCH) ([0-9]+)$" _nxr_match "${_nxr_line}")
+  set(_nxr_version_${CMAKE_MATCH_1} "${CMAKE_MATCH_2}")
+endforeach()
+if(NOT DEFINED _nxr_version_MAJOR OR NOT DEFINED _nxr_version_MINOR OR NOT DEFINED _nxr_version_PATCH)
+  message(FATAL_ERROR "NativeXRenderer: no version in include/native_x_renderer/version.h")
+endif()
+set(NATIVE_X_RENDERER_VERSION "${_nxr_version_MAJOR}.${_nxr_version_MINOR}.${_nxr_version_PATCH}")
+set(NATIVE_X_RENDERER_REVISION "")
+find_package(Git QUIET)
+if(GIT_FOUND AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.git")
+  execute_process(COMMAND "${GIT_EXECUTABLE}" describe --tags --always --match "v[0-9]*"
+      WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+      OUTPUT_VARIABLE NATIVE_X_RENDERER_REVISION OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+endif()
+if(NOT CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
+  set(NATIVE_X_RENDERER_VERSION "${NATIVE_X_RENDERER_VERSION}" PARENT_SCOPE)
+  set(NATIVE_X_RENDERER_REVISION "${NATIVE_X_RENDERER_REVISION}" PARENT_SCOPE)
+endif()
+message(STATUS "NativeXRenderer ${NATIVE_X_RENDERER_VERSION} (${NATIVE_X_RENDERER_REVISION})")
+
+# ---------------------------------------------------------------------------------------------------
 # DiligentCore: the Vulkan backend only.
 #
 # The integration problems Hell's Gate documented (docs/credits.md), and what is done about them:
@@ -155,6 +182,11 @@ add_library(native_x_renderer STATIC
     src/machine.cpp
 )
 add_library(native_x_renderer::native_x_renderer ALIAS native_x_renderer)
+# The commit, on the one file that names it (Describe), so that a new commit rebuilds only that file.
+if(NATIVE_X_RENDERER_REVISION)
+  set_property(SOURCE src/native_x_renderer.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+      "NATIVE_X_RENDERER_REVISION=\"${NATIVE_X_RENDERER_REVISION}\"")
+endif()
 
 target_include_directories(native_x_renderer PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 # The SDK's precompiled SPIR-V shaders (texture loading), included by guest_textures.cpp.

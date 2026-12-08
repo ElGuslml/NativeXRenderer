@@ -12,6 +12,7 @@
 
 #include <atomic>
 #include <memory>
+#include <string>
 #include <string_view>
 
 #include "internal.h"
@@ -70,8 +71,19 @@ thread_local uint32_t t_lean_device = 0, t_lean_begin = 0;
 
 }  // namespace
 
+// The commit the library was built from, as `git describe` named it when the build was configured (CMakeLists.txt);
+// empty when the source is not a git checkout (a copy inside another repository).
+#ifndef NATIVE_X_RENDERER_REVISION
+#define NATIVE_X_RENDERER_REVISION ""
+#endif
+
 const char* Describe() {
-  return "NativeXRenderer 0.10 (--native_x_renderer draws with NativeXRenderer, the Xenos path otherwise; trace and observer)";
+  static const std::string text = [] {
+    const std::string revision = NATIVE_X_RENDERER_REVISION;
+    return std::string("NativeXRenderer ") + kVersionString + (revision.empty() ? "" : " (" + revision + ")") +
+           ": --native_x_renderer draws with NativeXRenderer, the Xenos path otherwise; trace and observer";
+  }();
+  return text.c_str();
 }
 
 const char* CallName(Call call) {

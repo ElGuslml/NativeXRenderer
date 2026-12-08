@@ -6922,3 +6922,39 @@ console's one sample may not have been; the count is then 1, the smallest the ga
 
 **Revisit if:** a game reads small counts as an amount (not just 0 or not 0) and the 1 shows; a test still flips at
 a scale this does not cover.
+
+## D198 — Versions, tags and two lines: `main` and `0.11.x` (2026-12-08, Gustavo)
+
+**Decision:** NativeXRenderer is released as tagged versions `vMAJOR.MINOR.PATCH`, with a `CHANGELOG.md`.
+- `MAJOR.MINOR` is the interface a game uses: the headers in `include/native_x_renderer/` and the `native_x_renderer.*`
+  settings. It continues the number `kVersionMinor` has carried since Phase 0, which went up when that interface
+  changed: 0.11 at D181.
+- `PATCH` is a release a game takes without changing its side.
+- The number lives in `include/native_x_renderer/version.h`. The CMake reads it (`NATIVE_X_RENDERER_VERSION`, for the
+  game's CMake), and `Describe()`, the game's startup log line, names it with the commit (`git describe` when the build
+  is configured).
+- Two lines:
+  - `main` is the ReXGlue SDK 0.13's line, **0.12** (D195 changed the game's side, and the number had not gone up).
+    `main` moved from D188 to D197.
+  - `0.11.x` is the line of the SDK's `recomp` branch: **0.11.0** is `ghmetal` at D194.
+- New work goes to `main`. A fix is cherry-picked to `0.11.x` as a `PATCH` release while a game on that line needs it.
+- Pull requests target `main`, no longer `ghmetal`.
+
+**Why:** other projects started to build with NativeXRenderer (Battlefield 1943 Reborn, a copy of the library inside
+its repository with its own changes; SSARecomp-Android, a checkout through a fork). Problems came with that:
+- `main`, the branch a new user clones, was D188, while the work went to `ghmetal` and `feat/sdk-0.13`.
+- `Describe()`'s text was written by hand, and said 0.10 on `ghmetal` with `kVersionMinor` 11.
+- A copy that numbers its own decisions after this log's (Battlefield's D189 to D262 are its own) makes "Dn" an
+  ambiguous reference.
+
+A version and a commit in the log say which NativeXRenderer a report is about. The games pin commits, not a branch
+(none of their `.gitmodules` names one), so moving the branches changes no game.
+
+**How:** `version.h` (the numbers, `NATIVE_X_RENDERER_VERSION_STRING`); `kVersionPatch` and `kVersionString` beside
+`kVersionMajor`/`kVersionMinor`; the CMake parses `version.h` and passes the revision to `src/native_x_renderer.cpp`
+only, so a new commit rebuilds one file. `ghmetal` and the feature branches already in `main` stay on the remote until
+Gustavo removes them.
+
+On `0.11.x` this log goes from D194 to D198: D195 to D197 are the 0.12 line's, on `main`.
+
+**Revisit if:** the games move to SDK 0.13 and nothing needs `0.11.x`; the interface is declared stable (1.0).
