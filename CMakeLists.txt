@@ -17,6 +17,9 @@
 # The version (include/native_x_renderer/version.h, CHANGELOG.md, D198): NATIVE_X_RENDERER_VERSION for the game's
 # CMake, and the commit as `git describe` names it (NATIVE_X_RENDERER_REVISION, in the startup log's line), read when
 # the build is configured. Not a git checkout (a copy inside another repository): the version alone.
+# A new version in version.h configures again, so that the variable and the revision follow it.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/native_x_renderer/version.h")
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/include/native_x_renderer/version.h" _nxr_version_lines
     REGEX "^#define NATIVE_X_RENDERER_VERSION_(MAJOR|MINOR|PATCH) [0-9]+$")
 foreach(_nxr_line IN LISTS _nxr_version_lines)

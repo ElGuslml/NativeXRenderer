@@ -25,7 +25,10 @@ same numbers to other decisions.
 New work goes to `main`. A fix also goes to `0.11.x`, as a `PATCH` release there, while games that need it are still on
 that line.
 
-## Unreleased
+## 0.12.1 (2026-12-08)
+
+A patch release of the 0.12 line: nothing changes on the game's side. It builds with ElGuslml/rexglue-sdk's `main` from
+its change 143 on (D199, D200).
 
 ### Fixed
 

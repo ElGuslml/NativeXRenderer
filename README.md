@@ -115,7 +115,7 @@ The complete checklist, with how to find a game's D3D entry points and verify th
 
 ```sh
 git submodule add https://github.com/ElGuslml/NativeXRenderer.git native_x_renderer
-git -C native_x_renderer checkout v0.12.0
+git -C native_x_renderer checkout v0.12.1
 git submodule update --init --recursive
 ```
 
@@ -225,7 +225,7 @@ and what a game must change for it.
 - **`PATCH` goes up for a release a game takes as it is.**
 - **`MAJOR` stays 0** until that interface is declared stable.
 
-Pin a tag. When you report a problem, quote the startup line, for example `NativeXRenderer 0.12.0 (v0.12.0)`.
+Pin a tag. When you report a problem, quote the startup line, for example `NativeXRenderer 0.12.1 (v0.12.1)`.
 
 ## Projects using NativeXRenderer
 
