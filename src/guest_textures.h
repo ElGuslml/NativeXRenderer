@@ -14,8 +14,12 @@
 
 #pragma once
 
-#include <rex/graphics/pipeline/texture/cache.h>
-#include <rex/graphics/xenos.h>
+#include "gpu/xenos/pipeline/texture/cache.h"
+#include "sdk.h"
+#include <rex/xenos/format.h>
+#include <rex/xenos/fetch.h>
+#include <rex/xenos/state.h>
+#include <rex/xenos/packet.h>
 
 #include <array>
 #include <cstdint>
@@ -37,9 +41,9 @@ namespace native_x_renderer {
 class GuestMemory;
 class ResolvedTextures;
 
-class GuestTextures final : public rex::graphics::TextureCache {
+class GuestTextures final : public rex::gpu::TextureCache {
  public:
-  GuestTextures(const rex::graphics::RegisterFile& registers, GuestMemory& memory, ResolvedTextures& resolved,
+  GuestTextures(const rex::xenos::RegisterFile& registers, GuestMemory& memory, ResolvedTextures& resolved,
                 Diligent::IRenderDevice* device, RecordQueue& queue);
   ~GuestTextures() override;
 
@@ -58,7 +62,7 @@ class GuestTextures final : public rex::graphics::TextureCache {
   // dimension: the translator binds a stacked and a 3D texture for the same fetch and picks one at run
   // time, so one of the two bindings never matches. A signed binding (`is_signed`) gets the texture's bits
   // read as signed normalized values when its format has such a reading (D85).
-  Diligent::ITextureView* GetView(uint32_t fetch_constant, rex::graphics::xenos::FetchOpDimension dimension,
+  Diligent::ITextureView* GetView(uint32_t fetch_constant, rex::xenos::FetchOpDimension dimension,
                                   bool is_signed, bool& other_dimension);
 
   // Once per frame: `frame` is the frame starting, `completed_frame` the last one the GPU finished (the
@@ -76,12 +80,12 @@ class GuestTextures final : public rex::graphics::TextureCache {
 
  protected:
   uint32_t GetHostFormatSwizzle(TextureKey key) const override;
-  uint32_t GetMaxHostTextureWidthHeight(rex::graphics::xenos::DataDimension dimension) const override;
-  uint32_t GetMaxHostTextureDepthOrArraySize(rex::graphics::xenos::DataDimension dimension) const override;
+  uint32_t GetMaxHostTextureWidthHeight(rex::xenos::DataDimension dimension) const override;
+  uint32_t GetMaxHostTextureDepthOrArraySize(rex::xenos::DataDimension dimension) const override;
   std::unique_ptr<Texture> CreateTexture(TextureKey key) override;
   bool TryLoadTextureDataFromResolveCache(Texture& texture, bool load_base, bool load_mips) override;
-  bool LoadTextureDataFromResidentMemoryImpl(Texture& texture, bool load_base, bool load_mips) override;
-  void UpdateTextureBindingsImpl(uint32_t fetch_constant_mask) override;
+  bool LoadHostTextureDataFromResidentMemory(Texture& texture, bool load_base, bool load_mips) override;
+  void UpdateHostTextureBindings(uint32_t fetch_constant_mask) override;
 
  private:
   struct HostFormat {

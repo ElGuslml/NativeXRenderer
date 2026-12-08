@@ -108,6 +108,8 @@ struct Command {
   // Present, with native_x_renderer_present_with_swaps: the number of the guest's swap that shows this frame
   // (the swaps VdSwap had issued when the game's Present returned, D86); 0: shown at once.
   uint64_t swap_tag = 0;
+  // Query, with Profile::queries_answered_per_use: the guest's use the query's end is (D192, from 1; 0: none).
+  uint64_t query_use = 0;
 
   // Before reuse: the containers keep their capacity.
   void Reset() {
@@ -121,6 +123,7 @@ struct Command {
     caller = outer_caller = 0;
     has_matrix = on = false;
     swap_tag = 0;
+    query_use = 0;
     reset_history = false;
   }
 };

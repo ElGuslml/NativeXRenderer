@@ -6759,6 +6759,360 @@ needs 23 bits of magic, plausible sizes and a section inside the buffer; one wou
 
 **Revisit if:** a game's archives hold large uncompressed data where a false container shows up in the counts.
 
+## D190 — A lost device says why: VK_EXT_device_fault (2026-11-28, Gustavo)
+
+**Decision:** where the GPU has `VK_EXT_device_fault` with its `deviceFault` feature (asked through the loader before
+the device is made, as D132's extensions: `DeviceFaultSupported`), the device is created with it, chained after the
+pipeline library's features when both are on. When the renderer sees DiligentCore's queue fall behind while frames
+complete (its existing check: the device is probably lost), `Device::ReportDeviceFault` logs what the driver says:
+its description, each address record (a read, write or execution through an invalid pointer, or the instruction
+pointer, with its precision) and each vendor record (its description, code and data). The startup log says whether
+the reports are on.
+
+**Why:** The Beatles: Rock Band lost its Vulkan device once at a song's load (3440x1440, render scale 2.69 x 2.0,
+160 FPS, ultrawide): the picture froze while the game went on. DiligentCore reports no Vulkan error in release builds
+and the library only saw the queue stop; ten runs with the same options did not reproduce it. A player's next log will
+tell a page fault (a resource freed while in use) from a hang and where.
+
+**Cost:** none while the device lives (the extension only records); the check is the existing one every 600 frames.
+
+**Revisit if:** a driver fails a device created with the extension (then ask for it only on request).
+
+## D191 — No ambient occlusion on a view whose depth only blended draws wrote (2026-12-04, Gustavo)
+
+**Decision:** the ambient occlusion (D178) is applied only to a view in which at least one solid draw wrote the view's
+depth: a draw into the view's depth target, writing depth, whose first color target is not blended (the guest's
+`RB_BLENDCONTROL` other than One, Zero, Add; a draw writing no color, a depth pass, counts as solid; D69's host blend
+for alpha to coverage does not count, the guest's state decides). `DrawBlendsRt0` (draw.cpp; `DrawIsTranslucent` uses
+it). The flag starts false at each view (D119's start from the draws, `BeginView` with hooks); a view over two frames
+(D159) carries its first frame's into the second, also when the view is taken up at the copy. A view without a solid
+draw is counted in the log's ambient occlusion line ("N without a solid surface: D191") and left as drawn.
+
+**Why:** Gustavo (2026-12-04), The Beatles: Rock Band's main menu with the occlusion at any quality: a dark box behind
+the drummer's silhouette, gone with it off. A RenderDoc capture (TBRBRecomp `local_docs/08-ao-menu-cards.md`): the menu
+is a 3D view of flat cards (the band's silhouettes, the hills, the clouds), every depth-writing draw blended
+(SrcAlpha, InvSrcAlpha) and writing depth over its whole rectangle, transparent parts included. The drummer's card lies
+at 55.35 units, the cards beside it at 49.65: within the radius (18), the occlusion saw a recessed panel and darkened it
+(multiplier 0.57-0.88), most at its edges. On the console that depth is never seen. Cards are no surfaces to occlude
+one another; a game's solid scene always has some draw without a blend.
+
+**Results** (The Beatles: Rock Band, 1600x900, Low at half resolution): the main menu and the title 552-600 of 600
+views without a solid surface, the menu as with the occlusion off; Hello Goodbye's venue applied 600 of 600, 0 without
+one.
+
+**Limits:** a view that mixes cards and solid geometry still takes the cards' depth (the cards then occlude what is
+behind them within the radius); a game drawing its whole solid scene with a blend (alpha 1) would lose the occlusion.
+
+**Revisit if:** a game's 3D scene loses its occlusion (the log's count where a scene is drawn), or cards in a scene
+with solid geometry show the same boxes (then their depth kept out of the occlusion per draw).
+
+## D192 — Occlusion queries answered per use through Query GetData, for a game that reuses query objects (2026-12-04, Gustavo)
+
+**Decision:** for a profile with `queries_answered_per_use` (`native_x_renderer_queries_per_use`, on by default, only
+for such a profile), each `Issue(END)` of an occlusion query is a use, numbered on the game's thread (`CaptureQuery`);
+the number goes with the command to the host query (`OcclusionQueries::End(..., use)`), and the count that arrives is
+kept by use (the last 4,096). A hook on Query GetData (`Call::kQueryGetData`: its arguments at the call, its answer at
+the return) answers for the query's last use:
+- a use of a frame already presented (the game's frame count, `OnFrameEnd`): its own count (S_OK, the count written to
+  `data` in 32 or 64 bits) once it has arrived. Until then the game's thread asks the renderer's thread (its poller,
+  D86, woken) to collect for it; that thread waits for the frames presented so far to finish on the GPU
+  (`Device::WaitForFrame`). After `native_x_renderer_query_wait_ms` (4 ms) the answer is S_FALSE, "not ready", which
+  is what the console's GPU answers while the query is unfinished. A use that got no host query (over the frame's
+  budget, D62, or dropped) is "not ready" too. Without a renderer thread the game's thread collects itself.
+- a use of the frame not presented yet: the command processor's answer is left (D32).
+The log says it at the start and every 600 frames ("Query GetData per use (D192): ... at once, ... after waiting, ...
+not ready, ... left ...; waits, ms in all, the longest").
+
+**Why:** Gustavo (2026-12-04), The Beatles: Rock Band with NativeXRenderer only: in the Ed Sullivan Theater the
+balcony's lights had a glow that came and went from frame to frame. The engine's flares (Milo's RndFlare, TBRBRecomp
+`src/native_x_renderer_tbrb.cpp`): after the 3D scene, each frame reads last frame's results (Query GetData), then
+draws each flare's point and rectangle inside new queries. The query ids come from a ring of 256, each with two query
+objects for the frame's parity: 512 objects, a new one for each test. D32 answers an end event with the latest count
+that arrived for its sample count address. The host is one or two frames behind, and the ring has moved on, so that
+count was another flare's (or another frame's): each flare took another's visibility, and the glows blinked. D67's
+"revisit if" foresaw this: answers must come from the same use.
+
+**Results** (The Beatles: Rock Band, I Want To Hold Your Hand with autoplay, 1600x900):
+- 60 FPS (`tbrb_058`): 0 "not ready" and 0 left in every 600-frame window; with flares on screen 66-600 waits a
+  window, the longest 1.11 ms (0.1-0.3 ms on average); frame interval 16.67 ms. The balcony's glows are even and stay
+  the same from shot to shot.
+- 160 FPS (`tbrb_059`): 0 "not ready", 0 left; the longest wait 1.16 ms (387 in a window, 0.79 ms each); frame
+  interval 6.26 ms on average, 7.86 ms at most, as in the windows without flares. No frame lost.
+- The Xenos path (D3D12) at the same moment of the song (autoplay repeats it: the same score, 21,427): the balcony's
+  bulbs are smaller with less glow; the spotlights' large glows show on both. That path measures each query by
+  waiting for the GPU on the command processor's thread at the end event (`EndGuestOcclusionQuery`), and runs at 57-58
+  FPS there. Which look the console has was not compared (no footage of the hardware); not changed.
+- Gustavo at 3440x1440, 160 FPS, ultrawide: several songs, the glows steady.
+
+**Limits:** the wait is on the game's thread (up to about 1 ms in a frame with flares); a game that reads a query in
+the frame that issued it keeps D32's answer; the counts are the guest's pixels (the host's divided by the render
+scale) where the game draws to 2x MSAA targets: if the console's counter counts samples there, these counts are half
+of its counts.
+
+**Revisit if:** the log counts "not ready" answers (the GPU more than 4 ms behind: the game keeps a flare's last
+result); another game reads its queries a frame later from objects it reuses (its profile turns this on); footage of
+the console shows the glows' size.
+
+## D193 — With D192, each occlusion query's end submits the frame's commands so far (2026-12-04, Gustavo)
+
+**Decision:** with D192's answers per use, the end of each query use (`ExecuteQuery`, `flags & 1`, a use number)
+ends the query and then flushes the immediate context (`IDeviceContext::Flush`): the frame's commands up to there go
+to the GPU, which measures the query while the game goes on with the frame. DiligentCore's Flush leaves the next
+command buffer without bindings, so the draw path is told (`DrawPath::TargetsChanged`, as D171's mid-frame readback
+does) and the next draw binds its targets, viewport and resources again. `CollectQueryUse` no longer waits for the
+presented frames to finish (`Device::WaitForFrame`) when the use was submitted: it collects until the use's count comes
+or the wait's limit (`native_x_renderer_query_wait_ms`) passes. `native_x_renderer_query_submit` (true) turns it off:
+the frame's commands then go at its Present, as before. The log says it at the start ("each query's end submits the
+commands so far (D193)") and counts the submissions in D192's stats line ("... submissions at query ends (D193)").
+
+**Why:** D192 was released to testers (The Beatles: Rock Band 0.0.1). A tester on a Radeon RX 570 (1920x1080, render
+scale 1.5, 60 FPS) still saw the flares blink. The tester's log: in the windows with flares 56 of 192 answers "not
+ready" (29 %), 70 of 828 (8 %), 322 of 2,710 (12 %), waits up to 5.00 ms; the frame interval 16.67 ms and the renderer
+not waiting for the GPU at all. The GPU had time for the frame; the queries were late. The renderer submits a frame's
+commands at its Present, so the GPU starts measuring frame N-1's queries only when N-1 is presented, and finishes them
+after the frame's other work; the game asks for them part way through frame N, after its own 3D scene. On the RTX
+4070 Ti that is about 1 ms; on a slower GPU it passes D192's 4 ms, and "not ready" keeps a flare's previous result,
+which blinks.
+
+**Results** (The Beatles: Rock Band, the RTX 4070 Ti made as slow as a smaller GPU: render scale 4, 5120x2880, ambient
+occlusion ultra at full resolution, 60 FPS; the GPU 8.5-8.8 ms a frame):
+- D193 off (`tbrb_070`): 389 of 724, 939 of 1,120, 506 of 822 and 321 of 990 answers "not ready" in the windows with
+  flares, the game's thread waiting up to 7.14 ms at a time (1.6-4.2 s a window).
+- D193 on, the same route (`tbrb_071`): 1 "not ready" of 688 in the first window with flares, then 0 in every window
+  (one wait of 0.09 ms in all).
+- D193 on, I Want To Hold Your Hand (`tbrb_072`): 0 "not ready" and 0 waits in every window; up to 7,814 submissions
+  in a window (13 a frame); frame interval 16.67 ms, at most 17.6-18.2 ms; the renderer's work 1.28-1.64 ms a frame
+  (1.30-1.62 ms without D193). The balcony's glows even from shot to shot.
+- 160 FPS without the added load, windowed (`tbrb_073`): 3-26 submissions a frame where the flares are. That run had
+  frames of 18-22 ms throughout, also in the menus and in the song's windows without queries (Gustavo: the window's own
+  stutters, not this change); in the windows with flares 1-23 % "not ready". Not compared with D193 off in the same
+  conditions; D192 alone at 160 FPS without those stutters (`tbrb_059`) had 0.
+
+**Limits:** one submission per query end (TBRB's venues: up to 26 a frame), each a queue submit with its fence; the
+draws after a submission bind their state again. A GPU that cannot finish a frame in the frame's time is still behind
+by more than the wait's limit: "not ready" then, as before.
+
+**Revisit if:** the renderer's work grows with the submissions (then one submission per run of queries, at the first
+draw after them); a tester's log still counts "not ready" with a frame interval at the target.
+
+## D194 — A query's count is not rounded to 0 at the game's resolution (2026-12-04, Gustavo)
+
+**Decision:** an occlusion query's host count is divided by the render scale's area (D32, D37) and rounded; a count
+that was not 0 on the host is now at least 1 (`OcclusionQueries::Collect`). A query that saw something still says
+so to the game, whatever the scale. No cvar: it changes only counts that rounded to 0.
+
+**Why:** with D193 the tester's Radeon RX 570 answered every flare query in time (0 "not ready" in every window of
+release 0.0.2), and the glows still blinked. The tester plays at 1920x1080, render scale 1.5. The Beatles: Rock
+Band's flare tests a one-pixel point at the light (its "visible" flag is count != 0) and a rectangle (how much
+glow). On the host the point is 1.5 x 1.5 pixels; whether that square covers one or two pixel centers on each axis
+depends on where it falls, so it covers 1, 2 or 4 host pixels. One pixel is 1 / 2.25 = 0.44, rounded to 0: "hidden",
+for a light in plain view, flipping as the camera moves. The same at any scale from about 1.42 (1 / s^2 < 0.5) to 2;
+1.25 (1600x900) gives 0.64, rounded to 1, and 2.0 or more covers at least four pixels. 1920x1080 is in that range.
+
+**Results** (I Want To Hold Your Hand, autoplay, 60 FPS, RTX 4070 Ti; a temporary probe, not kept: per frame the
+answers in order, a point test's "toggle" when it goes between 0 and not 0 from one frame to the next):
+- Scale 1.25 (1600x900, `tbrb_075`): 0-65 toggles a 300-frame window (160 in seven windows), 16 % of the point
+  tests 0.
+- Scale 1.5 (1920x1080, `tbrb_076`), before: 79-1,132 toggles a window (2,410 in seven), 39 % 0; in one frame,
+  lights with their whole rectangle in view (16,040 and 16,384 of it) had their point at 0.
+- Scale 1.5 with D194 (`tbrb_077`): 0-73 toggles a window (150 in six), 15 % 0, as at 1.25.
+
+**Limits:** at a high scale a sliver of a test seen on the host (one of many host pixels) is now "seen" where the
+console's one sample may not have been; the count is then 1, the smallest the game can get.
+
+**Revisit if:** a game reads small counts as an amount (not just 0 or not 0) and the 1 shows; a test still flips at
+a scale this does not cover.
+
+## D195 — A Xenos graphics driver of its own on SDK 0.13 (2026-12-07, Gustavo)
+
+**Decision:** with the ReXGlue SDK 0.13 NativeXRenderer is a Xenos graphics driver of its own, `gpu.driver = native`,
+served by a module of the game's executable (`src/driver.cpp`), as the SDK's null driver is: a subclass of the
+SDK's `XenosGraphicsDriverBase` and of its `CommandProcessor`. No fallback to the Xenos path: if the renderer cannot
+start, the title's launch fails with a message, and the launcher offers the Xenos path (Gustavo's choice). D56's
+fallback at run time is gone.
+
+**Why:** SDK 0.13 removed the old SDK's hooks into its GPU plugin (`rex/system/interfaces/graphics.h`, the recomp
+branch's changes 26-29, 31, 33 and 88), made its command processor, shared memory, primitive processor, texture cache
+and shader translator private sources of a static `rexgpu-xenos-base`, and gives guest physical memory and its write
+watch only to a graphics driver (`AttachTitle`). A library beside the SDK's driver could no longer build its guest
+memory, primitives or textures. A driver of its own is the SDK's own extension model: no public interface of the
+SDK changes. The game's side (its profile and hooks) is unchanged.
+
+**How:**
+- The command processor runs the guest's packets for synchronization only (no host draws, copies or swaps; its
+  shaders cheap, as the null driver's) and answers what the renderer asked of the old `IGraphicsSystem`
+  (`src/gpu_hooks.h`, `GpuHooks`): the draws it executes (`IssueDraw`, for the observer), the occlusion queries
+  (`ExecutePacketType3_EVENT_WRITE_ZPD`, D32/D192), the signal gate and its submission tags (the SDK's
+  `OnGuestSignal` and `TagSubmission`, its feat/sdk-0.13 change for 31 and 88: D71, D142), the swaps it executes
+  (`IssueSwap`, D86) and the display gamma ramp (`OnGammaRamp*ValueWritten`, D36).
+- The driver keeps the window's handle (`SetSurface`; no SDK presenter), and at `AttachTitle` takes the guest's
+  memory (`internal::Guest()`: the memory, its write watch, its 512 MB through `GetWritablePhysicalSpan`, the driver's
+  `gpu.xenos` settings) and starts the trace, the observer and the renderer, which presents through its own swap chain.
+- The SDK's ImGui overlays (the quit prompt, dialogs, achievements) reach the driver's `RenderOverlays` on the SDK's
+  present thread; `Overlay::Record` turns them into its drawer's calls through the SDK's `ImGuiOverlay` and the renderer
+  draws the latest record over its next frame (D75's record, fed another way).
+- The settings: the 77 cvars are `native_x_renderer.*` settings of one owner (`src/settings.h`), their old flat names
+  aliases; `native_x_renderer.enabled` (the old `native_x_renderer`) makes the game choose `gpu.driver = native`. The
+  SDK's settings the renderer read are the driver's (`gpu.xenos.occlusion_query_enable`, `gpu.anisotropic_override`,
+  `gpu.adapter`). The trace's and the observer's keys (F9, F10) come from the window's key events.
+- The SDK's sources: `rexgpu-xenos-base` linked (`REX_GPU_XENOS_STATIC`), the SPIR-V translator compiled here
+  (`native_x_renderer_sdk`); `src/sdk.h` names SDK 0.13's types as the sources expected (`rg::`, the registers' old
+  constants). The SDK branch adds what the renderer needs inside its private code: `RequestRanges` without the lock
+  (change 84), `SkipNextIndexRequest` (116), the translator's dynamic resolution scale (73), the texture cache's resolve
+  hook (140).
+- The tool modes (D129: preparing the pipelines, the pipeline list) run from the game's app: with one asked for, its
+  `GetRequirements` asks for no window, sound, controller or GPU, and its `OnInit` runs it.
+
+**Results** (The Beatles: Rock Band, RTX 4070 Ti, 1280x720 window, 160 FPS): the title, the attract mode and a song
+(autoplay, Sgt. Pepper's venue) drawn by NativeXRenderer at 153-159 FPS; the quit prompt drawn over its frame; no
+error in the log.
+
+**Revisit if:** the SDK exposes a public way to extend a Xenos driver; a game needs the Xenos path when the renderer
+cannot start (the fallback would be a second driver chosen by the app).
+
+## D196 — The title's end lets go of the guest's memory: closing the game no longer hangs (2026-12-07, Gustavo)
+
+**Decision:** the native driver's `DetachTitle` stops the renderer's thread and destroys its draw path before the
+command processor stops (`internal::Stop`, `renderer::DetachTitle`), then forgets the guest's memory and its watch.
+The device and its swap chain stay until the process ends, as before.
+
+**Why:** with D195 every normal close hung: the window's close, Alt+F4 or the quit prompt's A, at the title or in a
+song (Gustavo's run: "not responding", closed by Windows after 15 s; reproduced, the main thread's stack in
+`TitleContext::Detach`). SDK 0.13's unload waits until every write listener a driver took from the title's context
+is released, and the draw path held three: the guest memory's mirror (the SDK's `SharedMemory`), the primitive
+processor (the SDK's `PrimitiveProcessor`) and the resolved textures' watch (D70). They lived until the process's
+static destructors. The old SDK did not wait for them. My D195 tests always killed the process.
+
+**How:** the renderer's thread stops after the command it runs (`CommandQueue::Stop`, the one at exit before); the
+command processor's gate waits return once it has stopped, and its poller no longer reads the command processor's
+swap counts (`g_graphics` cleared). The hooks report nothing more (`g_hooks_active` off). The Beatles: Rock Band
+(windowed, NativeXRenderer): the window closed in a song exits in 0.5 s, at the title in 2.6 s, the quit prompt's A
+in 0.3 s, each with exit code 0, no crash.
+
+**Revisit if:** a title is launched again in the same process (the app's "Restart" after a title exit): `AttachTitle`
+would start a second renderer on the same window.
+
+## D197 — NVIDIA's present method for the game's executable, written by the renderer (2026-12-07, Gustavo)
+
+**Decision:** `native_x_renderer.nvidia_present_method` ("native", "dxgi", "auto"; empty, the library's default, leaves
+the driver alone) is written into NVIDIA's driver profile of the running executable ("Vulkan/OpenGL present method",
+NVAPI DRS setting 0x20D690F8) before the Vulkan instance is made (`src/nvidia_profile.cpp`, from `Device::Create`): the
+profile that holds the executable, or a new one named after it ("<exe> (NativeXRenderer)"); written and saved only when
+the value differs, so a second start only reads it. A game sets its own (The Beatles: Rock Band: "native").
+
+**Why:** with the driver's "Auto", NVIDIA presents a Vulkan swap chain through a DXGI swap chain while the window may go
+to the display without the compositor, and natively once it loses that (Alt+Tab, a window over it), for the rest of the
+run (RTSS's shared memory read every 200 ms: D3D12 at the start, Vulkan after the first Alt+Tab, still Vulkan 12 s
+after coming back, in a 1280x720 window and borderless at 3440x1440; no swap chain recreated). Overlays name the API of
+the present they hooked, so players saw D3D12 and then Vulkan for the same renderer (Gustavo: "Puede prestarse a
+confusiones ... si al hacer alt tab no regresa a DXGI entonces que caso tiene?"). The frame pacing was the same both
+ways: borderless at 3440x1440 with FIFO, the title, in front: DXGI 99th percentile 7.11-7.21 ms and 1 % low 138.7-141.0
+FPS, native 7.10-7.24 ms and 137.0-140.8 FPS. Present-to-display latency not measured (no PresentMon on that PC).
+
+**How:** NVAPI through `nvapi_QueryInterface` and the function IDs of NVIDIA's public NVAPI SDK (`nvapi_interface.h`),
+the DRS structures at version 1 (`NVDRS_SETTING_V1`, `NVDRS_PROFILE_V1`, `NVDRS_APPLICATION_V1`). Saving needs no
+administrator. Without NVIDIA's driver (no `nvapi64.dll`, or its initialization failing) nothing happens. Checked: the
+profile deleted, a start in borderless: "set to prefer native (was not set)", RTSS's Vulkan from the first frame of
+that same run and after two Alt+Tabs; the next start only reads it.
+
+**Revisit if:** a measurement shows DXGI's layered present doing better for a game (latency, VRR); a player wants the
+driver's own choice (the game's setting empty leaves the last value written: "auto" writes the driver's).
+
+## D198 — Versions, tags and two lines: `main` and `0.11.x` (2026-12-08, Gustavo)
+
+**Decision:** NativeXRenderer is released as tagged versions `vMAJOR.MINOR.PATCH`, with a `CHANGELOG.md`.
+- `MAJOR.MINOR` is the interface a game uses: the headers in `include/native_x_renderer/` and the `native_x_renderer.*`
+  settings. It continues the number `kVersionMinor` has carried since Phase 0, which went up when that interface
+  changed: 0.11 at D181.
+- `PATCH` is a release a game takes without changing its side.
+- The number lives in `include/native_x_renderer/version.h`. The CMake reads it (`NATIVE_X_RENDERER_VERSION`, for the
+  game's CMake), and `Describe()`, the game's startup log line, names it with the commit (`git describe` when the build
+  is configured).
+- Two lines:
+  - `main` is the ReXGlue SDK 0.13's line, **0.12** (D195 changed the game's side, and the number had not gone up).
+    `main` moved from D188 to D197.
+  - `0.11.x` is the line of the SDK's `recomp` branch: **0.11.0** is `ghmetal` at D194.
+- New work goes to `main`. A fix is cherry-picked to `0.11.x` as a `PATCH` release while a game on that line needs it.
+- Pull requests target `main`, no longer `ghmetal`.
+
+**Why:** other projects started to build with NativeXRenderer (Battlefield 1943 Reborn, a copy of the library inside
+its repository with its own changes; SSARecomp-Android, a checkout through a fork). Problems came with that:
+- `main`, the branch a new user clones, was D188, while the work went to `ghmetal` and `feat/sdk-0.13`.
+- `Describe()`'s text was written by hand, and said 0.10 on `ghmetal` with `kVersionMinor` 11.
+- A copy that numbers its own decisions after this log's (Battlefield's D189 to D262 are its own) makes "Dn" an
+  ambiguous reference.
+
+A version and a commit in the log say which NativeXRenderer a report is about. The games pin commits, not a branch
+(none of their `.gitmodules` names one), so moving the branches changes no game.
+
+**How:** `version.h` (the numbers, `NATIVE_X_RENDERER_VERSION_STRING`); `kVersionPatch` and `kVersionString` beside
+`kVersionMajor`/`kVersionMinor`; the CMake parses `version.h` and passes the revision to `src/native_x_renderer.cpp`
+only, so a new commit rebuilds one file. `ghmetal` and the feature branches already in `main` stay on the remote until
+Gustavo removes them.
+
+**Revisit if:** the games move to SDK 0.13 and nothing needs `0.11.x`; the interface is declared stable (1.0).
+
+## D199 — The public interface written down; CONTRIBUTING and GitHub templates (2026-12-08, Gustavo)
+
+**Decision:** `docs/public-interface.md` says what a game, a launcher or another project may depend on. D198's
+"interface" is exactly that, so `MINOR` goes up when it changes:
+- **The headers:**
+  - everything in `namespace native_x_renderer`;
+  - `NATIVE_X_RENDERER_HOOK`;
+  - the call names (not the `Call` enum's values);
+  - the version macros.
+- **The profile's structures.** New fields come with a default that keeps the old behavior, and are set by name.
+- **The settings,** in five groups:
+  - public: the player options (24), the game choices (23), the tool modes (3);
+  - internal switches (14): the old path's switch may go in a release that removes the old path, noted in the
+    changelog;
+  - diagnostics (14): they may change in any release.
+
+The interface is source compatibility only: there is no binary interface, and the library is built with the game.
+
+`CONTRIBUTING.md` explains how to report a problem and send a change:
+- the startup line, the game, the GPU and driver, whether the Xenos path shows the same problem, the log;
+- the rules a change keeps;
+- `D-next` entries, a line under `## Unreleased` in `CHANGELOG.md`, what to test;
+- what a project with its own copy should do;
+- the release steps.
+
+GitHub forms for bug reports, integration help and feature requests, and a pull request template. Blank issues are off,
+and the Discord server and the integration guide are offered instead.
+
+**Why:** D198 promised `MINOR` for "the native_x_renderer.* settings", 78 of them. Holding all of them would forbid
+removing a switch kept only to compare an old path, and would cover the trace's and the observer's knobs. A project
+outside could not tell which settings it may ship in its configuration. Reports from other projects (Phase 8) need the
+startup line, the line and the Xenos comparison to be actionable.
+
+**How:** the five groups list every setting of `src/settings.h`, each once; a check script compared them while writing.
+A new setting is listed in the same pull request. Two stale comments that named `Initialize()` (gone in 0.12) were
+corrected in `native_x_renderer.h` and `hooks.h`. The README's Contributing section is a summary that points to
+`CONTRIBUTING.md`.
+
+**Revisit if:** a game ships an internal switch or a diagnostic in its configuration for a reason (move it to a public
+group); the interface is declared stable (1.0).
+
+## D200 — The observer on SDK 0.13: each executed draw's packet address (2026-12-08, Gustavo)
+
+**Decision:** the driver's `IssueDraw` gives the observer the guest physical address of the draw's type-3 packet
+(`GpuDrawInfo::packet_address`), from the SDK fork's new `CommandProcessor::packet_address()` (its change 143).
+
+**Why:** the observer matches each draw the command processor executes with the D3D call that wrote it, by the packet's
+address within the ring (`OnGpuDraw`: the window of addresses each call wrote, the indirect buffers apart). On the old
+SDK the draw observer of the recomp branch (its change 26) passed that address. D195's driver filled the rest of
+`GpuDrawInfo` but not the address: it stayed 0, below the ring, and every draw was taken for another buffer's and not
+counted. The observer then said "GPU draw packets of the verified frames 0 ... 0 of 0 draw calls fully match" while the
+game drew, and recomp-tools' Test-Games counted that as a match (The Beatles: Rock Band's first screen, 4 draws: "OK
+0/0"). The other games are about to move to SDK 0.13, and the observer is how each one's draws are checked.
+
+**How:** the SDK keeps the address of the buffer whose packets run (the primary ring, or an indirect buffer, restored
+after it) and computes each type-3 header's from the reader's offset. Checked in The Beatles: Rock Band: 4 of 4 at the
+first screen, 34 of 34 at the title (100 %, as on the old branch, 2026-11-28). Test-Games now fails a run whose observer
+compared no draw while the game made draw calls.
+
+**Revisit if:** the SDK exposes the executed packet's address another way.
+
 ## D-next — The ambient occlusion's copies also before blended draws that test no depth (2026-12-02, Gustavo)
 
 **Decision:** `native_x_renderer_ao_spare_untested` (read at startup, false; `AmbientOcclusion::Settings::

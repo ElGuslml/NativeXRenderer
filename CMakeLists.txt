@@ -14,6 +14,36 @@
 # SDK's Vulkan-Headers, SPIRV-Headers and xxHash targets instead of defining its own.
 
 # ---------------------------------------------------------------------------------------------------
+# The version (include/native_x_renderer/version.h, CHANGELOG.md, D198): NATIVE_X_RENDERER_VERSION for the game's
+# CMake, and the commit as `git describe` names it (NATIVE_X_RENDERER_REVISION, in the startup log's line), read when
+# the build is configured. Not a git checkout (a copy inside another repository): the version alone.
+# A new version in version.h configures again, so that the variable and the revision follow it.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/native_x_renderer/version.h")
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/include/native_x_renderer/version.h" _nxr_version_lines
+    REGEX "^#define NATIVE_X_RENDERER_VERSION_(MAJOR|MINOR|PATCH) [0-9]+$")
+foreach(_nxr_line IN LISTS _nxr_version_lines)
+  string(REGEX MATCH "_(MAJOR|MINOR|PATCH) ([0-9]+)$" _nxr_match "${_nxr_line}")
+  set(_nxr_version_${CMAKE_MATCH_1} "${CMAKE_MATCH_2}")
+endforeach()
+if(NOT DEFINED _nxr_version_MAJOR OR NOT DEFINED _nxr_version_MINOR OR NOT DEFINED _nxr_version_PATCH)
+  message(FATAL_ERROR "NativeXRenderer: no version in include/native_x_renderer/version.h")
+endif()
+set(NATIVE_X_RENDERER_VERSION "${_nxr_version_MAJOR}.${_nxr_version_MINOR}.${_nxr_version_PATCH}")
+set(NATIVE_X_RENDERER_REVISION "")
+find_package(Git QUIET)
+if(GIT_FOUND AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.git")
+  execute_process(COMMAND "${GIT_EXECUTABLE}" describe --tags --always --match "v[0-9]*"
+      WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+      OUTPUT_VARIABLE NATIVE_X_RENDERER_REVISION OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+endif()
+if(NOT CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
+  set(NATIVE_X_RENDERER_VERSION "${NATIVE_X_RENDERER_VERSION}" PARENT_SCOPE)
+  set(NATIVE_X_RENDERER_REVISION "${NATIVE_X_RENDERER_REVISION}" PARENT_SCOPE)
+endif()
+message(STATUS "NativeXRenderer ${NATIVE_X_RENDERER_VERSION} (${NATIVE_X_RENDERER_REVISION})")
+
+# ---------------------------------------------------------------------------------------------------
 # DiligentCore: the Vulkan backend only.
 #
 # The integration problems Hell's Gate documented (docs/credits.md), and what is done about them:
@@ -53,6 +83,10 @@ set(DILIGENT_NO_SUPER_RESOLUTION OFF CACHE BOOL "Set by native_x_renderer" FORCE
 set(DILIGENT_BUILD_TESTS OFF CACHE BOOL "Set by native_x_renderer" FORCE)
 set(DILIGENT_INSTALL_CORE OFF CACHE BOOL "Set by native_x_renderer" FORCE)
 set(DILIGENT_NO_FORMAT_VALIDATION ON CACHE BOOL "Set by native_x_renderer" FORCE)
+# DiligentCore reuses the SDK's Vulkan headers (SDK 0.13 names them rex-vulkan-headers).
+if(TARGET rex-vulkan-headers AND NOT TARGET Vulkan::Headers)
+  add_library(Vulkan::Headers ALIAS rex-vulkan-headers)
+endif()
 # NativeXRenderer's changes to DiligentCore (diligent_patches/, decision D22), applied before it is added.
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/apply_diligent_patches.cmake")
 add_subdirectory("${NATIVE_X_RENDERER_DILIGENT_DIR}" "${CMAKE_BINARY_DIR}/diligent-core" EXCLUDE_FROM_ALL)
@@ -65,52 +99,31 @@ if(_diligent_options)
 endif()
 
 # ---------------------------------------------------------------------------------------------------
-# The SDK's graphics code NativeXRenderer uses in process (decision D15): the shader translator to SPIR-V,
-# the register, texture and draw utilities. The SDK compiles it only into its GPU plugin, with hidden
-# symbols. It is compiled again here, except the cvar definitions, which stay the plugin's
-# (src/sdk_cvars.cpp explains why and how).
-set(_nxr_sdk_graphics "${REXSDK_DIR}/src/graphics")
+# The SDK's graphics code NativeXRenderer uses in process (decisions D15, D195). SDK 0.13 builds its shared Xenos
+# code (command processor, shared memory, primitive processor, texture cache, shaders, draw state, the driver base)
+# into the static rexgpu-xenos-base, linked here as into each of its driver modules; NativeXRenderer is a Xenos
+# graphics driver of its own (src/driver.cpp, gpu.driver = native). The SPIR-V translator is compiled only into the
+# SDK's Vulkan driver, so it is compiled here again, with glslang's default resource limits for NativeXRenderer's
+# utility shaders (src/glsl.cpp, D16). REX_GPU_XENOS_STATIC: the shared code's symbols are this executable's own.
+set(_nxr_sdk_gpu "${REXSDK_DIR}/src/gpu/xenos")
 add_library(native_x_renderer_sdk STATIC
-    ${_nxr_sdk_graphics}/register_file.cpp
-    ${_nxr_sdk_graphics}/registers.cpp
-    ${_nxr_sdk_graphics}/xenos.cpp
-    ${_nxr_sdk_graphics}/sampler_info.cpp
-    ${_nxr_sdk_graphics}/format/ucode.cpp
-    ${_nxr_sdk_graphics}/pipeline/shader/shader.cpp
-    ${_nxr_sdk_graphics}/pipeline/shader/translator.cpp
-    ${_nxr_sdk_graphics}/pipeline/shader/translator_disasm.cpp
-    ${_nxr_sdk_graphics}/pipeline/shader/spirv.cpp
-    ${_nxr_sdk_graphics}/pipeline/shader/spirv_builder.cpp
-    ${_nxr_sdk_graphics}/pipeline/shader/spirv_translator.cpp
-    ${_nxr_sdk_graphics}/pipeline/shader/spirv_translator_alu.cpp
-    ${_nxr_sdk_graphics}/pipeline/shader/spirv_translator_fetch.cpp
-    ${_nxr_sdk_graphics}/pipeline/shader/spirv_translator_memexport.cpp
-    ${_nxr_sdk_graphics}/pipeline/shader/spirv_translator_rb.cpp
-    ${_nxr_sdk_graphics}/pipeline/texture/info.cpp
-    ${_nxr_sdk_graphics}/pipeline/texture/info_formats.cpp
-    ${_nxr_sdk_graphics}/pipeline/texture/util.cpp
-    ${_nxr_sdk_graphics}/pipeline/texture/conversion.cpp
-    ${_nxr_sdk_graphics}/pipeline/texture/extent.cpp
-    ${_nxr_sdk_graphics}/shared_memory.cpp
-    src/sdk_cvars.cpp
-    src/sdk_draw.cpp
-    src/sdk_primitive_processor.cpp
-    src/sdk_texture_cache.cpp
-    # glslang's default resource limits, for NativeXRenderer's utility shaders (src/glsl.cpp, decision D16).
+    ${_nxr_sdk_gpu}/pipeline/shader/spirv.cpp
+    ${_nxr_sdk_gpu}/pipeline/shader/spirv_builder.cpp
+    ${_nxr_sdk_gpu}/pipeline/shader/spirv_translator.cpp
+    ${_nxr_sdk_gpu}/pipeline/shader/spirv_translator_alu.cpp
+    ${_nxr_sdk_gpu}/pipeline/shader/spirv_translator_fetch.cpp
+    ${_nxr_sdk_gpu}/pipeline/shader/spirv_translator_memexport.cpp
+    ${_nxr_sdk_gpu}/pipeline/shader/spirv_translator_rb.cpp
     ${REXSDK_DIR}/thirdparty/glslang/StandAlone/ResourceLimits.cpp
 )
-target_compile_definitions(native_x_renderer_sdk PRIVATE
-    NATIVE_X_RENDERER_SDK_DRAW_CPP="${_nxr_sdk_graphics}/util/draw.cpp"
-    NATIVE_X_RENDERER_SDK_PRIMITIVE_PROCESSOR_CPP="${_nxr_sdk_graphics}/primitive_processor.cpp"
-    NATIVE_X_RENDERER_SDK_TEXTURE_CACHE_CPP="${_nxr_sdk_graphics}/pipeline/texture/cache.cpp")
+target_compile_definitions(native_x_renderer_sdk PUBLIC REX_GPU_XENOS_STATIC)
 target_compile_features(native_x_renderer_sdk PUBLIC cxx_std_23)
 target_compile_options(native_x_renderer_sdk PRIVATE -Wno-unused-variable)
-# The same third-party pieces the plugin compiles these files with.
-target_include_directories(native_x_renderer_sdk PRIVATE "${REXSDK_DIR}")
-# The SDK's graphics headers include renderdoc_app.h (through rex/ui) and glslang's.
-target_include_directories(native_x_renderer_sdk PUBLIC "${REXSDK_DIR}/thirdparty/renderdoc" "${REXSDK_DIR}/thirdparty/glslang")
-target_link_libraries(native_x_renderer_sdk PUBLIC rex::runtime Vulkan::Headers glslang glslang::SPIRV
-    PRIVATE xxHash::xxhash)
+# The SDK's private sources and its generated headers (the build's version header).
+target_include_directories(native_x_renderer_sdk PUBLIC "${REXSDK_DIR}/src" "${REXSDK_DIR}"
+    "${ReXGlue_BINARY_DIR}/include" "${REXSDK_DIR}/thirdparty/renderdoc" "${REXSDK_DIR}/thirdparty/glslang")
+target_link_libraries(native_x_renderer_sdk PUBLIC rexgpu-xenos-base rex::sdk rexgpu rex-vulkan-headers glslang
+    glslang::SPIRV PRIVATE xxHash::xxhash)
 rexglue_apply_target_settings(native_x_renderer_sdk)
 
 # ---------------------------------------------------------------------------------------------------
@@ -153,12 +166,21 @@ add_library(native_x_renderer STATIC
     src/tools.cpp
     src/draw.cpp
     src/machine.cpp
+    src/nvidia_profile.cpp
+    src/settings.cpp
+    src/hotkeys.cpp
+    src/driver.cpp
 )
 add_library(native_x_renderer::native_x_renderer ALIAS native_x_renderer)
+# The commit, on the one file that names it (Describe), so that a new commit rebuilds only that file.
+if(NATIVE_X_RENDERER_REVISION)
+  set_property(SOURCE src/native_x_renderer.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+      "NATIVE_X_RENDERER_REVISION=\"${NATIVE_X_RENDERER_REVISION}\"")
+endif()
 
 target_include_directories(native_x_renderer PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 # The SDK's precompiled SPIR-V shaders (texture loading), included by guest_textures.cpp.
-target_include_directories(native_x_renderer PRIVATE "${REXSDK_DIR}/src/graphics/shaders")
+target_include_directories(native_x_renderer PRIVATE "${REXSDK_DIR}/src/gpu/xenos/shaders")
 # The SDK's ImGui headers (overlay.cpp draws its dialogs, D75): rexruntime does not pass them on when the SDK is
 # built from source; the symbols come from its DLL.
 target_include_directories(native_x_renderer PRIVATE "${REXSDK_DIR}/thirdparty/imgui")
@@ -193,8 +215,8 @@ target_include_directories(native_x_renderer PRIVATE "${CMAKE_CURRENT_SOURCE_DIR
                                                 "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/nis"
                                                 "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_features(native_x_renderer PUBLIC cxx_std_23)
-# Cvars, logging, keybinds, and the PPC context the hooks receive.
-target_link_libraries(native_x_renderer PUBLIC rex::runtime)
+# Settings, logging, the UI, the PPC context the hooks receive, and the Xenos driver base.
+target_link_libraries(native_x_renderer PUBLIC rex::sdk native_x_renderer_sdk)
 target_link_libraries(native_x_renderer PRIVATE
     native_x_renderer_sdk
     Diligent-GraphicsEngineVk-static

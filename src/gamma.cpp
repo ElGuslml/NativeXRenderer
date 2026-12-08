@@ -1,11 +1,15 @@
 // NativeXRenderer - see gamma.h.
 
 #include "gamma.h"
+#include "sdk.h"
 
 #include "blit.h"
 
-#include <rex/graphics/xenos.h>
-#include <rex/logging.h>
+#include <rex/xenos/format.h>
+#include <rex/xenos/fetch.h>
+#include <rex/xenos/state.h>
+#include <rex/xenos/packet.h>
+#include <rex/logging/log_category.h>
 
 #include <algorithm>
 #include <cstring>
@@ -14,9 +18,8 @@
 namespace native_x_renderer {
 
 using namespace Diligent;
-namespace xenos = rex::graphics::xenos;
 
-bool DisplayGamma::Initialize(IRenderDevice* device, rex::system::IGraphicsSystem* graphics) {
+bool DisplayGamma::Initialize(IRenderDevice* device, GpuHooks* graphics) {
   device_ = device;
   graphics_ = graphics;
   if (!graphics_ || !graphics_->GetGammaRamp(ramp_)) {
@@ -40,7 +43,7 @@ bool DisplayGamma::Initialize(IRenderDevice* device, rex::system::IGraphicsSyste
 
 void DisplayGamma::Update(IDeviceContext* context) {
   // A copy each frame (3 KB); the texture only when the guest wrote the ramp, and its content differs.
-  rex::system::GammaRamp ramp;
+  GammaRamp ramp;
   if (!graphics_->GetGammaRamp(ramp)) return;
   if (uploaded_version_ && *uploaded_version_ == ramp.version) return;
   bool changed = !uploaded_version_ || std::memcmp(ramp.table, ramp_.table, sizeof(ramp.table)) != 0 ||

@@ -1,14 +1,15 @@
 // NativeXRenderer - see shaders.h.
 
 #include "shaders.h"
+#include "sdk.h"
+#include "settings.h"
 
 #include "device.h"
 #include "pipelines.h"
 #include "spirv_patch.h"
 #include "storage.h"
 
-#include <rex/cvar.h>
-#include <rex/logging.h>
+#include <rex/logging/log_category.h>
 
 #include <algorithm>
 #include <chrono>
@@ -19,15 +20,10 @@
 
 #include <xxhash.h>
 
-REXCVAR_DEFINE_BOOL(native_x_renderer_specialize, true, "NativeXRenderer",
-                    "Pixel shaders specialized to what each draw sets per texture and per state (the textures' signs "
-                    "and swizzles, the textures at the render scale, the flags), compiled behind the generic ones and "
-                    "drawn with once ready (read at startup, D146). False: the generic shaders only, as before");
 
 namespace native_x_renderer {
 
 using namespace Diligent;
-namespace rg = rex::graphics;
 
 namespace {
 
@@ -37,7 +33,7 @@ namespace {
 bool AnalyzeProtected(rg::Shader& shader, rex::string::StringBuffer& disassembly) {
 #ifdef _WIN32
   __try {
-    shader.AnalyzeUcode(disassembly);
+    shader.AnalyzeUcode(disassembly, std::string());
     return true;
   } __except (_exception_code() == 0xC0000005u ? 1 /* EXCEPTION_EXECUTE_HANDLER */
                                                 : 0 /* EXCEPTION_CONTINUE_SEARCH */) {
@@ -69,7 +65,7 @@ bool ShaderCache::Initialize(IRenderDevice* device, const RenderScale& scale, bo
   // What the device created by device.cpp has. DiligentCore enables neither clip and cull distances nor
   // sample rate shading, and NativeXRenderer sets texture swizzles in the shader (system constants) rather
   // than in image views. Memory export (vertex and pixel stores) is not used by POTCAWE; off for now.
-  features_ = rg::SpirvShaderTranslator::Features(false);
+  features_ = rg::SPIRVShaderTranslator::Features(false);
   const auto& info = device->GetDeviceInfo();
   if (info.APIVersion >= Version{1, 2}) {
     features_.spirv_version = spv::Spv_1_5;
@@ -85,11 +81,11 @@ bool ShaderCache::Initialize(IRenderDevice* device, const RenderScale& scale, bo
   REXLOG_INFO("[native_x_renderer] sample rate shading {}: alpha to coverage on 1x targets {}",
               features_.sample_rate_shading ? "on" : "off",
               features_.sample_rate_shading ? "dithers in 2x2 as on the console (D138)" : "is off");
-  translator_ = std::make_unique<rg::SpirvShaderTranslator>(features_, true, true, false);
+  translator_ = std::make_unique<rg::SPIRVShaderTranslator>(features_, true, true, false);
   ConfigureScale(*translator_);
   // D146: needs the textures named by their place, so that a specialized pipeline shares its generic one's resource
   // signature and binding sets.
-  specialize_ = REXCVAR_GET(native_x_renderer_specialize) && ResourceSignatureOn();
+  specialize_ = GetSettings().specialize.Get() && ResourceSignatureOn();
   REXLOG_INFO("[native_x_renderer] pixel shaders specialized to each draw's texture signs, swizzles and flags (D146): {}",
               specialize_ ? "on" : "off");
   // Two workers: a level load translates about a hundred shaders at up to 2.7 ms each, and the game's
@@ -99,7 +95,7 @@ bool ShaderCache::Initialize(IRenderDevice* device, const RenderScale& scale, bo
   return true;
 }
 
-void ShaderCache::ConfigureScale(rg::SpirvShaderTranslator& translator) const {
+void ShaderCache::ConfigureScale(rg::SPIRVShaderTranslator& translator) const {
   if (scale_in_constants_) {
     // Read from the system constants (the SDK's recomp change 73, D128): the translation is the same at every scale.
     translator.SetDynamicResolutionScale(true);
@@ -116,19 +112,19 @@ ShaderCache::Times ShaderCache::TakeTimes() {
   return times;
 }
 
-rg::SpirvShader* ShaderCache::Get(rg::xenos::ShaderType type, const uint32_t* ucode, uint32_t dwords,
+rg::SPIRVShader* ShaderCache::Get(rg::xenos::ShaderType type, const uint32_t* ucode, uint32_t dwords,
                                   bool* new_failure) {
   return Get(type, ucode, dwords, XXH3_64bits(ucode, size_t(dwords) * sizeof(uint32_t)), new_failure);
 }
 
-rg::SpirvShader* ShaderCache::Get(rg::xenos::ShaderType type, const uint32_t* ucode, uint32_t dwords, uint64_t hash,
+rg::SPIRVShader* ShaderCache::Get(rg::xenos::ShaderType type, const uint32_t* ucode, uint32_t dwords, uint64_t hash,
                                   bool* new_failure) {
   if (new_failure) *new_failure = false;
   auto key = std::make_pair(hash, uint32_t(type));
   auto it = shaders_.find(key);
   if (it != shaders_.end()) return it->second.get();
   auto start = std::chrono::steady_clock::now();
-  auto shader = std::make_unique<rg::SpirvShader>(type, hash, ucode, dwords);
+  auto shader = std::make_unique<rg::SPIRVShader>(type, hash, ucode, dwords);
   std::string error;
   try {
     if (!AnalyzeProtected(*shader, disassembly_buffer_)) error = "access violation";
@@ -151,19 +147,19 @@ rg::SpirvShader* ShaderCache::Get(rg::xenos::ShaderType type, const uint32_t* uc
   return shaders_.emplace(key, std::move(shader)).first->second.get();
 }
 
-rg::SpirvShader* ShaderCache::Find(rg::xenos::ShaderType type, uint64_t hash) const {
+rg::SPIRVShader* ShaderCache::Find(rg::xenos::ShaderType type, uint64_t hash) const {
   auto it = shaders_.find(std::make_pair(hash, uint32_t(type)));
   return it != shaders_.end() ? it->second.get() : nullptr;
 }
 
-IShader* ShaderCache::GetHostShader(rg::SpirvShader& shader, uint64_t modification, bool& pending) {
+IShader* ShaderCache::GetHostShader(rg::SPIRVShader& shader, uint64_t modification, bool& pending) {
   rg::Shader::Translation* translation = shader.GetOrCreateTranslation(modification);
   auto it = host_shaders_.find(translation);
   if (it == host_shaders_.end()) {
     // New: to a worker. The translation's shader is analyzed and stays as it is; the queue's lock makes
     // the analysis visible to the worker.
     it = host_shaders_.emplace(translation, std::make_unique<HostShader>()).first;
-    if (storage_) storage_->AddTranslation(uint8_t(shader.type()), shader.ucode_data_hash(), modification);
+    if (storage_) storage_->AddTranslation(uint8_t(shader.GetType()), shader.GetUcodeDataHash(), modification);
     Queue({translation, it->second.get(), JobKind::kTranslate});
   }
   uint32_t state = it->second->state.load(std::memory_order_acquire);
@@ -180,7 +176,7 @@ void ShaderCache::Queue(Job job) {
 }
 
 const std::vector<std::pair<uint32_t, uint32_t>>& ShaderCache::SpecializedRanges() {
-  using Constants = rg::SpirvShaderTranslator::SystemConstants;
+  using Constants = rg::SPIRVShaderTranslator::SystemConstants;
   static const std::vector<std::pair<uint32_t, uint32_t>> ranges = {
       {uint32_t(offsetof(Constants, flags)), uint32_t(offsetof(Constants, flags) + sizeof(Constants::flags))},
       {uint32_t(offsetof(Constants, textures_resolution_scaled)),
@@ -193,13 +189,13 @@ const std::vector<std::pair<uint32_t, uint32_t>>& ShaderCache::SpecializedRanges
   return ranges;
 }
 
-const std::vector<uint32_t>* ShaderCache::SpecializableWords(rg::SpirvShader& shader, uint64_t modification) {
+const std::vector<uint32_t>* ShaderCache::SpecializableWords(rg::SPIRVShader& shader, uint64_t modification) {
   auto it = host_shaders_.find(shader.GetOrCreateTranslation(modification));
   if (it == host_shaders_.end() || it->second->state.load(std::memory_order_acquire) != kReady) return nullptr;
   return &it->second->specializable;
 }
 
-IShader* ShaderCache::GetSpecializedShader(rg::SpirvShader& shader, uint64_t modification, uint64_t key,
+IShader* ShaderCache::GetSpecializedShader(rg::SPIRVShader& shader, uint64_t modification, uint64_t key,
                                            const uint32_t* values, bool& pending) {
   pending = false;
   rg::Shader::Translation* translation = shader.GetOrCreateTranslation(modification);
@@ -225,7 +221,7 @@ IShader* ShaderCache::GetSpecializedShader(rg::SpirvShader& shader, uint64_t mod
   return state == kReady ? it->second->shader.RawPtr() : nullptr;
 }
 
-IShader* ShaderCache::GetMotionShader(rg::SpirvShader& shader, uint64_t modification, bool& pending) {
+IShader* ShaderCache::GetMotionShader(rg::SPIRVShader& shader, uint64_t modification, bool& pending) {
   pending = false;
   rg::Shader::Translation* translation = shader.GetOrCreateTranslation(modification);
   auto host = host_shaders_.find(translation);
@@ -242,7 +238,7 @@ IShader* ShaderCache::GetMotionShader(rg::SpirvShader& shader, uint64_t modifica
 }
 
 void ShaderCache::Worker() {
-  rg::SpirvShaderTranslator translator(features_, true, true, false);
+  rg::SPIRVShaderTranslator translator(features_, true, true, false);
   ConfigureScale(translator);
   while (!shutdown_.load(std::memory_order_acquire)) {
     Job job;
@@ -269,11 +265,11 @@ void ShaderCache::Worker() {
 
 // On a worker thread: the translation's SPIR-V, then its DiligentCore shader (DiligentCore creates device
 // objects from any thread).
-void ShaderCache::Translate(rg::SpirvShaderTranslator& translator, const Job& job) {
+void ShaderCache::Translate(rg::SPIRVShaderTranslator& translator, const Job& job) {
   rg::Shader::Translation* translation = job.translation;
-  const rg::Shader& shader = translation->shader();
-  uint64_t modification = translation->modification();
-  bool vertex = shader.type() == rg::xenos::ShaderType::kVertex;
+  const rg::Shader& shader = translation->GetShader();
+  uint64_t modification = translation->GetModification();
+  bool vertex = shader.GetType() == rg::xenos::ShaderType::kVertex;
   auto finish = [&](uint32_t state) { job.host->state.store(state, std::memory_order_release); };
   bool translated = false;
   try {
@@ -283,10 +279,10 @@ void ShaderCache::Translate(rg::SpirvShaderTranslator& translator, const Job& jo
   }
   if (!translated) {
     REXLOG_ERROR("[native_x_renderer] {} shader {:016X} (modification {:016X}): translation failed",
-                 vertex ? "vertex" : "pixel", shader.ucode_data_hash(), modification);
+                 vertex ? "vertex" : "pixel", shader.GetUcodeDataHash(), modification);
     return finish(kFailed);
   }
-  if (!translation->is_valid()) return finish(kFailed);
+  if (!translation->IsValid()) return finish(kFailed);
   std::vector<uint32_t> spirv = HostModule(*translation);
   // D146: what a draw could fix in this pixel shader.
   if (specialize_ && !vertex) {
@@ -294,7 +290,7 @@ void ShaderCache::Translate(rg::SpirvShaderTranslator& translator, const Job& jo
         spirv::FindUniformWords(spirv.data(), spirv.size(), "xe_uniform_system_constants", SpecializedRanges());
   }
 
-  std::string name = std::string(vertex ? "VS " : "PS ") + std::to_string(shader.ucode_data_hash()) + " mod " +
+  std::string name = std::string(vertex ? "VS " : "PS ") + std::to_string(shader.GetUcodeDataHash()) + " mod " +
                      std::to_string(modification);
   ShaderCreateInfo create_info;
   create_info.Desc.Name = name.c_str();
@@ -313,13 +309,13 @@ void ShaderCache::Translate(rg::SpirvShaderTranslator& translator, const Job& jo
 
 std::vector<uint32_t> ShaderCache::HostModule(const rg::Shader::Translation& translation) const {
   // The translator writes no OpSource, which DiligentCore requires (D18).
-  const std::vector<uint8_t>& binary = translation.translated_binary();
+  const std::vector<uint8_t>& binary = translation.GetTranslatedBinary();
   std::vector<uint32_t> spirv =
       spirv::PrepareForDiligent(reinterpret_cast<const uint32_t*>(binary.data()), binary.size() / 4);
   // D131: the textures and samplers named by their place, for the game pipelines' one resource signature (a shader
   // with more than it has keeps the translator's names, and its pipelines their own layout).
   if (ResourceSignatureOn()) {
-    const uint32_t stage = translation.shader().type() == rg::xenos::ShaderType::kVertex ? 0 : 1;
+    const uint32_t stage = translation.GetShader().GetType() == rg::xenos::ShaderType::kVertex ? 0 : 1;
     spirv::NamePositionally(spirv, kTexturesSet[stage], kSignaturePrefix[stage], kSignatureTextures[stage],
                             kSignatureSamplers[stage]);
   }
@@ -334,8 +330,8 @@ void ShaderCache::MakeSpecializedShader(const Job& job) {
   std::vector<uint32_t> spirv =
       spirv::SpecializeUniformWords(module.data(), module.size(), "xe_uniform_system_constants", SpecializedRanges(),
                                     job.base->specializable, job.values.data());
-  std::string name = "PS " + std::to_string(translation->shader().ucode_data_hash()) + " mod " +
-                     std::to_string(translation->modification()) + " specialized " + std::to_string(job.key);
+  std::string name = "PS " + std::to_string(translation->GetShader().GetUcodeDataHash()) + " mod " +
+                     std::to_string(translation->GetModification()) + " specialized " + std::to_string(job.key);
   if (spirv.empty()) {
     REXLOG_WARN("[native_x_renderer] {}: could not be specialized (D146)", name);
     return finish(kFailed);
@@ -359,19 +355,19 @@ void ShaderCache::MakeSpecializedShader(const Job& job) {
 void ShaderCache::MakeMotionShader(const Job& job) {
   const rg::Shader::Translation* translation = job.translation;
   auto finish = [&](uint32_t state) { job.host->state.store(state, std::memory_order_release); };
-  const std::vector<uint8_t>& binary = translation->translated_binary();
+  const std::vector<uint8_t>& binary = translation->GetTranslatedBinary();
   std::vector<uint32_t> motion =
       spirv::MakeMotionVertexShader(reinterpret_cast<const uint32_t*>(binary.data()), binary.size() / 4,
                                     kMotionPreviousLocation, kMotionCurrentLocation);
   if (motion.empty()) {
     // Not an error: the shader has no float constants, for one. Its draws get the camera's motion.
     REXLOG_DEBUG("[native_x_renderer] VS {:016X} (modification {:016X}): no motion vertex shader",
-                 translation->shader().ucode_data_hash(), translation->modification());
+                 translation->GetShader().GetUcodeDataHash(), translation->GetModification());
     return finish(kFailed);
   }
   std::vector<uint32_t> spirv = spirv::PrepareForDiligent(motion.data(), motion.size());
-  std::string name = "Motion VS " + std::to_string(translation->shader().ucode_data_hash()) + " mod " +
-                     std::to_string(translation->modification());
+  std::string name = "Motion VS " + std::to_string(translation->GetShader().GetUcodeDataHash()) + " mod " +
+                     std::to_string(translation->GetModification());
   ShaderCreateInfo create_info;
   create_info.Desc.Name = name.c_str();
   create_info.Desc.ShaderType = SHADER_TYPE_VERTEX;

@@ -452,6 +452,10 @@ Seen in POTCAWE (XDK 5426), from POTCAWERecomp's `local_docs/06-sun-glow.md` and
   - leave the begin structs at 0.
   GetData then returns the count. The game reads its result in a later frame, so the count may be a frame
   or two old.
+- **A query object reused for different things** (The Beatles: Rock Band's flares, XDK 8276: a ring of 256 query
+  ids, two objects each, a new one per test; D192): a count written by address belongs to whichever use reached the
+  host last. GetData's own return (S_OK = 0 with the count in `data`; S_FALSE = 1 while unfinished) can be set by
+  a hook instead, with the count of the use the game asks about.
 
 ## Surfaces and EDRAM
 

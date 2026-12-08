@@ -14,6 +14,7 @@ tasks are done, and add the date and a pointer to the notes that close each one.
 | 5 | Temporal upscaling and frame generation | in progress: DLAA and the DLSS modes in POTCAWE; FSR 3 and frame generation not started |
 | 6 | Second game (GRAW), extraction, third game (Kameo) | closed (2026-10-21): NativeXRenderer is the default renderer of the three games; GRAW's DLAA and Kameo's further levels in "Later" |
 | 7 | More games: the infrastructure to keep several in step, then the next game | in progress: the infrastructure done (the SDK's changes in one branch, D89; recomp-tools: a test of every game, a project template); next, the game |
+| 8 | Other projects: NativeXRenderer as a library others build with | in progress: versions and lines (D198), the public interface and CONTRIBUTING (D199) |
 
 The first plan had five phases with estimates (scaffolding, mapping, the core renderer, POTCAWE's parity, the second
 game); they were split as the work went. The sections below keep each phase's items and dates.
@@ -647,6 +648,28 @@ launchers and the tools were copied from one repository to the next. First the i
       Metallica's 7978, the observer at 100 % (D166), its tiled composite drawn (D167-D170) and the textures its
       CPU reads written back (D171). The Xenos path stays its default until a full play test.
 
+## Phase 8 — Other projects
+
+Other projects build with NativeXRenderer now (Battlefield 1943 Reborn, with a copy of the library and its own
+changes; SSARecomp-Android, on Android). They need a library they can pin, update and report against without reading
+the decision log (Gustavo, 2026-12-08).
+
+- [x] One line per SDK and tagged versions: `main` (0.12, SDK 0.13) and `0.11.x` (the SDK's `recomp` branch),
+      `CHANGELOG.md`, `version.h`, the version and the commit in the startup log (D198, 2026-12-08).
+- [x] The public interface written down: `docs/public-interface.md`, the headers, the profile and the settings in five
+      groups (D199, 2026-12-08).
+- [ ] The SDK without a fork: the changes 0.12 needs inside the SDK's private GPU code (D195) proposed upstream, or
+      upstream asked for a public way to extend a Xenos driver; until then, a table of the SDK each version builds with.
+- [ ] Simpler integration: the XDK layouts already mapped (Kameo 2099, GRAW 2417, POTCAWE 5426, RB2 7645, GH Metallica 7978, GH5 and TBRB 8276, and the others) as presets in the
+      library; a scanner that finds the D3D entry points by signature and writes the hook file and a profile to start
+      from; one CMake call for the game's target; a short quick start for a project without recomp-tools.
+- [x] `CONTRIBUTING.md` and GitHub templates: bug report, integration help, feature request, pull request (D199,
+      2026-12-08).
+- [ ] The repository's description and topics on GitHub.
+- [ ] The other projects' fixes proposed here (Android from SSARecomp-Android; MoltenVK and generic fixes from
+      Battlefield 1943 Reborn's copy).
+- [ ] CI: the library built on its own against the SDK each line pins.
+
 ## Later
 
 Work left for after the planned phases.
@@ -802,6 +825,34 @@ Work left for after the planned phases.
       `native_x_renderer_ao_denoise_blur`, `native_x_renderer_ao_noise_moves`, for a game without a temporal upscaler
       (Rock Band 2: 4 passes, blur 0.5, the noise moving above 60 FPS; the grain gone in a song). Defaults as before.
       Left: a wider spatial kernel (5x5, 7x7) or temporal accumulation for still frames.
+- [x] A query's count not rounded to 0 (D194, 2026-12-04): a count not 0 on the host is at least 1 at the game's
+      resolution. At render scales from about 1.42 to 2 (1920x1080: 1.5) a one-pixel test could cover a single host
+      pixel, 1 / 2.25 rounded to 0: The Beatles: Rock Band's flares "hidden" in plain view, blinking (2,410 toggles in
+      seven windows at 1.5, 150 with D194, 160 at 1.25).
+- [x] SDK 0.13 (D195, 2026-12-07): NativeXRenderer is a Xenos graphics driver of its own (`gpu.driver = native`, a
+      module of the game's executable), its command processor answering the renderer's hooks; the settings
+      `native_x_renderer.*` with the old names as aliases; no fallback to the Xenos path. The Beatles: Rock Band's
+      title, attract mode and a song drawn at 153-159 FPS. Left: the other games, when each moves to SDK 0.13.
+- [x] The title's end lets go of the guest's memory (D196, 2026-12-07): with D195 every normal close of the game
+      hung in the SDK's unload, which waits for the draw path's write listeners; the driver's DetachTitle stops
+      the renderer's thread and destroys the draw path first. The Beatles: Rock Band closes in 0.3-2.6 s.
+- [x] NVIDIA's present method (D197, 2026-12-07): `native_x_renderer.nvidia_present_method` written into the
+      driver's profile of the executable before the device is made; "native" keeps the swap chain off
+      NVIDIA's DXGI layering, which overlays named D3D12 until the first Alt+Tab. Same frame pacing.
+- [x] Occlusion queries submitted at their end (D193, 2026-12-04): with D192, each query's end flushes the frame's
+      commands so far, so a slower GPU has measured it when the game asks a frame later (a tester's Radeon RX 570:
+      8-29 % "not ready" with D192 alone; the RTX 4070 Ti at 4x render scale: 0 with D193, was up to 84 %).
+      `native_x_renderer_query_submit`. Left: one submission per run of queries if the submissions ever cost.
+- [x] Occlusion queries answered per use (D192, 2026-12-04): for a profile with `queries_answered_per_use`, Query
+      GetData gives each use its own count (waiting up to `native_x_renderer_query_wait_ms` for the GPU, else "not
+      ready"). The Beatles: Rock Band's flares (a ring of 256 query ids) took one another's counts and blinked; now
+      even, 0 "not ready" at 60 and 160 FPS, the longest wait 1.2 ms. Left: whether the console counts 2x MSAA samples.
+- [x] No ambient occlusion on a view of cards (D191, 2026-12-04): a view whose depth only blended draws wrote (The
+      Beatles: Rock Band's menu, its band as flat silhouettes writing depth over their rectangles) is left without it;
+      the drummer's dark box gone, the songs' venues 600 of 600 as before. Left: cards inside a solid scene.
+- [x] A lost device says why (D190, 2026-11-28): VK_EXT_device_fault where the GPU has it; the renderer's existing loss
+      check logs the driver's description, faulting addresses and vendor codes. For The Beatles: Rock Band's one loss
+      at a song's load, not reproduced in ten runs.
 - [x] The pipeline list's shader scan at every byte (D189, 2026-11-28): Harmonix's packed `./xbox_shaders` put a third
       of The Beatles: Rock Band's containers (and some of Rock Band 2's) off a dword; the scan found 2,374 of its 4,358
       programs, now all (Rock Band 2: 1,290 -> 1,458).

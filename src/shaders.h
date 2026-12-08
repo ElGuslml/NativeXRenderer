@@ -3,7 +3,7 @@
 // A guest shader is its microcode, as the last IM_LOAD before a draw gave it to the GPU (state.h). It is
 // identified by a hash of the microcode, analyzed once (the SDK's Shader::AnalyzeUcode), and translated
 // once per modification: the bits the draw state adds to the microcode (host vertex shader type,
-// interpolators, user clip planes, depth mode...), which the SDK's SpirvShaderTranslator turns into
+// interpolators, user clip planes, depth mode...), which the SDK's SPIRVShaderTranslator turns into
 // different SPIR-V. The SPIR-V's resources are bound by name (draw.cpp).
 //
 // Analysis happens on the render thread, when a draw first uses the microcode: it is quick, and the draw
@@ -13,9 +13,10 @@
 
 #pragma once
 
-#include <rex/graphics/pipeline/shader/spirv.h>
-#include <rex/graphics/pipeline/shader/spirv_translator.h>
-#include <rex/string/buffer.h>
+#include "gpu/xenos/pipeline/shader/spirv.h"
+#include "sdk.h"
+#include "gpu/xenos/pipeline/shader/spirv_translator.h"
+#include <rex/string/text.h>
 
 #include <atomic>
 #include <condition_variable>
@@ -52,27 +53,27 @@ class ShaderCache {
                   unsigned worker_count = 0);
 
   // The render thread's translator, for the default modifications (it translates nothing).
-  rex::graphics::SpirvShaderTranslator& translator() { return *translator_; }
-  const rex::graphics::SpirvShaderTranslator::Features& features() const { return features_; }
+  rex::gpu::SPIRVShaderTranslator& translator() { return *translator_; }
+  const rex::gpu::SPIRVShaderTranslator::Features& features() const { return features_; }
 
   // The guest shader with this microcode (big-endian dwords, as in guest memory), analyzed. Created on
   // first use. nullptr if the SDK could not analyze it (logged once); `new_failure` (optional) is set when
   // that happened in this call.
-  rex::graphics::SpirvShader* Get(rex::graphics::xenos::ShaderType type, const uint32_t* ucode, uint32_t dwords,
+  rex::gpu::SPIRVShader* Get(rex::xenos::ShaderType type, const uint32_t* ucode, uint32_t dwords,
                                   bool* new_failure = nullptr);
   // The same, with the microcode's XXH3 already known (the state tracker hashes a program once per load; the
   // draws then skip it, D68).
-  rex::graphics::SpirvShader* Get(rex::graphics::xenos::ShaderType type, const uint32_t* ucode, uint32_t dwords,
+  rex::gpu::SPIRVShader* Get(rex::xenos::ShaderType type, const uint32_t* ucode, uint32_t dwords,
                                   uint64_t hash, bool* new_failure);
 
   // The host shader of one translation of a guest shader. The first call queues the translation for a
   // worker thread. nullptr with `pending` set until the worker finished; nullptr without it if the
   // translation or the shader creation failed (logged once).
-  Diligent::IShader* GetHostShader(rex::graphics::SpirvShader& shader, uint64_t modification, bool& pending);
+  Diligent::IShader* GetHostShader(rex::gpu::SPIRVShader& shader, uint64_t modification, bool& pending);
   // The motion vertex shader of a translation whose host shader is ready (spirv::MakeMotionVertexShader,
   // D48), made on a worker thread the same way. Its motion outputs are at these locations.
   static constexpr uint32_t kMotionPreviousLocation = 30, kMotionCurrentLocation = 31;
-  Diligent::IShader* GetMotionShader(rex::graphics::SpirvShader& shader, uint64_t modification, bool& pending);
+  Diligent::IShader* GetMotionShader(rex::gpu::SPIRVShader& shader, uint64_t modification, bool& pending);
 
   // D146: a pixel shader translation specialized to what a draw decides in the system constants per texture and per
   // state: the flags, the textures at the render scale, the textures' signs and swizzles. The translations read them
@@ -83,17 +84,17 @@ class ShaderCache {
   static const std::vector<std::pair<uint32_t, uint32_t>>& SpecializedRanges();
   // The dword indices in the system constants of the words in those ranges that a translation reads; nullptr while
   // its host shader is not ready (or it failed). Empty: nothing to specialize.
-  const std::vector<uint32_t>* SpecializableWords(rex::graphics::SpirvShader& shader, uint64_t modification);
+  const std::vector<uint32_t>* SpecializableWords(rex::gpu::SPIRVShader& shader, uint64_t modification);
   // The host shader of that translation with those words fixed to `values` (one per index, in their order), `key`
   // a hash of them; made on a worker like a translation. nullptr with `pending` set until it is ready; nullptr
   // without it if it could not be made.
-  Diligent::IShader* GetSpecializedShader(rex::graphics::SpirvShader& shader, uint64_t modification, uint64_t key,
+  Diligent::IShader* GetSpecializedShader(rex::gpu::SPIRVShader& shader, uint64_t modification, uint64_t key,
                                           const uint32_t* values, bool& pending);
   // Specialized host shaders made so far.
   size_t specialized_count() const { return specialized_count_; }
 
   // An analyzed shader already in the cache, nullptr if not (or if its analysis failed).
-  rex::graphics::SpirvShader* Find(rex::graphics::xenos::ShaderType type, uint64_t hash) const;
+  rex::gpu::SPIRVShader* Find(rex::xenos::ShaderType type, uint64_t hash) const;
   // New shaders are recorded there (D42).
   void SetStorage(PipelineStorage* storage) { storage_ = storage; }
 
@@ -117,7 +118,7 @@ class ShaderCache {
   };
   enum class JobKind : uint8_t { kTranslate, kMotion, kSpecialize };
   struct Job {
-    rex::graphics::Shader::Translation* translation;
+    rex::gpu::Shader::Translation* translation;
     HostShader* host;
     JobKind kind;
     // kSpecialize: the translation's host shader (ready), and the values of its specializable words.
@@ -127,30 +128,30 @@ class ShaderCache {
   };
 
   void Worker();
-  void Translate(rex::graphics::SpirvShaderTranslator& translator, const Job& job);
+  void Translate(rex::gpu::SPIRVShaderTranslator& translator, const Job& job);
   void MakeMotionShader(const Job& job);
   void MakeSpecializedShader(const Job& job);
   // The translation's SPIR-V as its host shader takes it: an OpSource (D18), the textures named by their place (D131).
-  std::vector<uint32_t> HostModule(const rex::graphics::Shader::Translation& translation) const;
+  std::vector<uint32_t> HostModule(const rex::gpu::Shader::Translation& translation) const;
   void Queue(Job job);
   // The scale the translations revert, as Initialize was told (D128).
-  void ConfigureScale(rex::graphics::SpirvShaderTranslator& translator) const;
+  void ConfigureScale(rex::gpu::SPIRVShaderTranslator& translator) const;
 
   Diligent::IRenderDevice* device_ = nullptr;
-  rex::graphics::SpirvShaderTranslator::Features features_;
+  rex::gpu::SPIRVShaderTranslator::Features features_;
   RenderScale scale_;
   bool scale_in_constants_ = true;
   PipelineStorage* storage_ = nullptr;
-  std::unique_ptr<rex::graphics::SpirvShaderTranslator> translator_;
+  std::unique_ptr<rex::gpu::SPIRVShaderTranslator> translator_;
   rex::string::StringBuffer disassembly_buffer_;
   // nullptr for a shader the analysis failed on. Render thread only; a worker reads only the analysis of
   // the shader its translation belongs to, which no longer changes.
-  std::map<std::pair<uint64_t, uint32_t>, std::unique_ptr<rex::graphics::SpirvShader>> shaders_;
+  std::map<std::pair<uint64_t, uint32_t>, std::unique_ptr<rex::gpu::SPIRVShader>> shaders_;
   // By translation. Render thread only; a worker writes the HostShader of its job.
-  std::unordered_map<const rex::graphics::Shader::Translation*, std::unique_ptr<HostShader>> host_shaders_;
-  std::unordered_map<const rex::graphics::Shader::Translation*, std::unique_ptr<HostShader>> motion_shaders_;
+  std::unordered_map<const rex::gpu::Shader::Translation*, std::unique_ptr<HostShader>> host_shaders_;
+  std::unordered_map<const rex::gpu::Shader::Translation*, std::unique_ptr<HostShader>> motion_shaders_;
   // D146: by translation, then by the hash of the specialized words' values.
-  std::unordered_map<const rex::graphics::Shader::Translation*,
+  std::unordered_map<const rex::gpu::Shader::Translation*,
                      std::unordered_map<uint64_t, std::unique_ptr<HostShader>>>
       specialized_shaders_;
   bool specialize_ = false;

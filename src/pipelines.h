@@ -28,7 +28,7 @@
 
 #pragma once
 
-#include <rex/graphics/pipeline/shader/spirv.h>
+#include "gpu/xenos/pipeline/shader/spirv.h"
 
 #include <array>
 #include <cstdint>
@@ -128,7 +128,7 @@ struct Pipeline {
   Diligent::RefCntAutoPtr<Diligent::IPipelineState> pso;
   // Compiled and its resources set up (PipelineCache::Ready); failed: compilation failed (logged).
   bool ready = false, failed = false;
-  std::array<const rex::graphics::SpirvShader*, 2> shaders{};  // owned by the shader cache
+  std::array<const rex::gpu::SPIRVShader*, 2> shaders{};  // owned by the shader cache
   Diligent::RefCntAutoPtr<Diligent::IShaderResourceBinding> srb;
   // Per stage (0 vertex, 1 pixel), in the order of the shader's texture and sampler bindings. An entry
   // is null if DiligentCore did not find the resource.
@@ -183,8 +183,8 @@ class PipelineCache {
   // The pipeline for a state, its compilation started on first use (`created` set then). nullptr if it
   // could not be created. `motion`: a motion pipeline (D48), whose pixel shader is not a guest shader
   // (`pixel_shader` null).
-  Pipeline* Get(const PipelineState& state, const rex::graphics::SpirvShader& vertex_shader,
-                const rex::graphics::SpirvShader* pixel_shader, bool* created = nullptr, bool motion = false);
+  Pipeline* Get(const PipelineState& state, const rex::gpu::SPIRVShader& vertex_shader,
+                const rex::gpu::SPIRVShader* pixel_shader, bool* created = nullptr, bool motion = false);
   // Whether the pipeline can draw now: false while it compiles, and if it failed. The first call after
   // the compilation finished sets up its resources.
   bool Ready(Pipeline& pipeline);

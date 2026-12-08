@@ -7,14 +7,15 @@
 #include <native_x_renderer/hooks.h>
 #include <native_x_renderer/native_x_renderer.h>
 
-#include <rex/cvar.h>
-#include <rex/logging.h>
+#include <rex/logging/log_category.h>
 
 #include <atomic>
 #include <memory>
+#include <string>
 #include <string_view>
 
 #include "internal.h"
+#include "settings.h"
 #include "observer.h"
 #include "renderer.h"
 #include "state.h"
@@ -30,9 +31,6 @@
 #include <windows.h>
 #endif
 
-REXCVAR_DEFINE_BOOL(native_x_renderer_lean_setters, true, "NativeXRenderer",
-                    "Follow the D3D state setters lean (D140): with the renderer alone, a setter's packets are read "
-                    "only if it wrote some; off, every setter goes through the state tracker's full path");
 
 namespace native_x_renderer {
 namespace internal {
@@ -70,20 +68,38 @@ thread_local uint32_t t_lean_device = 0, t_lean_begin = 0;
 
 }  // namespace
 
+namespace internal {
+GuestContext& Guest() {
+  static GuestContext guest;
+  return guest;
+}
+}  // namespace internal
+
+// The commit the library was built from, as `git describe` named it when the build was configured (CMakeLists.txt);
+// empty when the source is not a git checkout (a copy inside another repository).
+#ifndef NATIVE_X_RENDERER_REVISION
+#define NATIVE_X_RENDERER_REVISION ""
+#endif
+
 const char* Describe() {
-  return "NativeXRenderer 0.10 (--native_x_renderer draws with NativeXRenderer, the Xenos path otherwise; trace and observer)";
+  static const std::string text = [] {
+    const std::string revision = NATIVE_X_RENDERER_REVISION;
+    return std::string("NativeXRenderer ") + kVersionString + (revision.empty() ? "" : " (" + revision + ")") +
+           ": gpu.driver = native draws with NativeXRenderer; trace and observer";
+  }();
+  return text.c_str();
 }
 
 const char* CallName(Call call) {
   return size_t(call) < kCallCount ? internal::Info(call).name : "?";
 }
 
-void Initialize(const Profile& profile, rex::system::IGraphicsSystem* graphics, rex::ui::Window* window,
-                const std::filesystem::path& cache_root) {
+bool internal::Start(const Profile& profile, GpuHooks* graphics, void* native_window,
+                     const std::filesystem::path& cache_root) {
   REXLOG_INFO("[native_x_renderer] profile: {} (XDK {})", profile.game, profile.xdk_version);
   g_trace = trace::Initialize(profile);
   g_observer = observer::Initialize(profile, graphics);
-  g_renderer = renderer::Initialize(profile, graphics, window, cache_root);
+  g_renderer = renderer::Initialize(profile, graphics, native_window, cache_root);
   if (g_observer || g_renderer) g_tracker = std::make_unique<StateTracker>(profile);
   // The observer's verification wants every call; the renderer only those that changed what the tracker models.
   // The observer reads the tracker's register file; the renderer applies the tracker's records on its own thread.
@@ -92,8 +108,14 @@ void Initialize(const Profile& profile, rex::system::IGraphicsSystem* graphics, 
     g_tracker->set_apply_locally(g_observer);
     g_tracker->set_keep_record(g_renderer);
   }
-  g_lean = g_renderer && !g_trace && !g_observer && REXCVAR_GET(native_x_renderer_lean_setters);
+  g_lean = g_renderer && !g_trace && !g_observer && GetSettings().lean_setters.Get();
   detail::g_hooks_active = g_trace || g_observer || g_renderer;
+  return g_renderer;
+}
+
+void internal::Stop() {
+  detail::g_hooks_active = false;
+  if (g_renderer) renderer::DetachTitle();
 }
 
 bool Renders() { return g_renderer; }
@@ -172,6 +194,11 @@ void Enter(Call call, PPCContext& ctx, uint8_t* base) {
       g_render_thread.load(std::memory_order_relaxed) == internal::CurrentThreadId()) {
     renderer::OnTextureLock(ctx, base);
   }
+  // D192: an occlusion query read by the game on the thread that draws: answered with its use's own count.
+  if (!nested && call == Call::kQueryGetData && g_renderer &&
+      g_render_thread.load(std::memory_order_relaxed) == internal::CurrentThreadId()) {
+    renderer::OnQueryGetDataEnter(ctx);
+  }
   if (!t_tracked) return;
   if (g_tracker) g_tracker->Enter(call, ctx.r3.u32, base, nested);
   if (g_renderer) renderer::OnEnter(call, ctx, base, nested);
@@ -179,6 +206,7 @@ void Enter(Call call, PPCContext& ctx, uint8_t* base) {
 
 void Leave(Call call, PPCContext& ctx, uint8_t* base) {
   bool nested = --t_depth > 0;
+  if (!nested && call == Call::kQueryGetData && g_renderer) renderer::OnQueryGetDataLeave(ctx, base);  // D192
   if (!nested && t_lean) {
     // D140: nothing to do unless the setter wrote packets; then they are read as a tracked call's.
     t_lean = false;

@@ -3,8 +3,8 @@
 #include "pipeline_list.h"
 
 #include <native_x_renderer/native_x_renderer.h>
-#include <rex/graphics/format/ucode.h>
-#include <rex/logging.h>
+#include <rex/xenos/ucode.h>
+#include <rex/logging/log_category.h>
 
 #include <algorithm>
 #include <bit>
@@ -26,7 +26,7 @@
 
 namespace native_x_renderer {
 
-namespace ucode = rex::graphics::ucode;
+namespace ucode = rex::xenos::ucode;
 
 namespace {
 
@@ -343,21 +343,21 @@ void ExecSlots(const uint32_t* be, uint32_t dwords, std::vector<uint32_t>* verte
     ucode::UnpackControlFlowInstructions(words, cf);
     for (const ucode::ControlFlowInstruction& c : cf) {
       uint32_t address = 0, count = 0, sequence = 0;
-      switch (c.opcode()) {
+      switch (c.GetOpcode()) {
         case ucode::ControlFlowOpcode::kExec:
         case ucode::ControlFlowOpcode::kExecEnd:
-          address = c.exec.address(), count = c.exec.count(), sequence = c.exec.sequence();
+          address = c.exec.GetAddress(), count = c.exec.GetCount(), sequence = c.exec.GetSequence();
           break;
         case ucode::ControlFlowOpcode::kCondExec:
         case ucode::ControlFlowOpcode::kCondExecEnd:
-          address = c.cond_exec.address(), count = c.cond_exec.count(), sequence = c.cond_exec.sequence();
+          address = c.cond_exec.GetAddress(), count = c.cond_exec.GetCount(), sequence = c.cond_exec.GetSequence();
           break;
         case ucode::ControlFlowOpcode::kCondExecPred:
         case ucode::ControlFlowOpcode::kCondExecPredEnd:
         case ucode::ControlFlowOpcode::kCondExecPredClean:
         case ucode::ControlFlowOpcode::kCondExecPredCleanEnd:
-          address = c.cond_exec_pred.address(), count = c.cond_exec_pred.count(),
-          sequence = c.cond_exec_pred.sequence();
+          address = c.cond_exec_pred.GetAddress(), count = c.cond_exec_pred.GetCount(),
+          sequence = c.cond_exec_pred.GetSequence();
           break;
         default:
           continue;

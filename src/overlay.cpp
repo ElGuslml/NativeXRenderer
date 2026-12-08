@@ -4,13 +4,9 @@
 
 #include "glsl.h"
 
-#include <rex/logging.h>
-#include <rex/runtime.h>
-#include <rex/system/kernel_state.h>
-#include <rex/ui/imgui_drawer.h>
-#include <rex/ui/presenter.h>
-#include <rex/ui/window.h>
-#include <rex/ui/windowed_app_context.h>
+#include <rex/logging/log_category.h>
+
+#include <imgui.h>
 
 #include <algorithm>
 #include <cmath>
@@ -21,7 +17,7 @@ using namespace Diligent;
 namespace native_x_renderer {
 namespace {
 
-// Dear ImGui's vertices (rex::ui::ImmediateVertex): position and texture coordinates in the coordinate space, an
+// Dear ImGui's vertices (rex::gpu::OverlayVertex): position and texture coordinates in the coordinate space, an
 // RGBA8 color. Diligent's clip space has y up (D3D's convention), the coordinate space y down.
 constexpr const char* kVertexShader = R"(#version 450
 layout(location = 0) in vec2 in_position;
@@ -149,46 +145,36 @@ bool Overlay::Initialize(IRenderDevice* device, TEXTURE_FORMAT target_format) {
   return true;
 }
 
-void Overlay::Attach(rex::ui::Window* window) {
-  // The runtime's ImGuiDrawer exists once the SDK set up its presentation, before the game's first frame.
-  auto* kernel = rex::system::kernel_state();
-  rex::ui::ImGuiDrawer* imgui = kernel && kernel->emulator() ? kernel->emulator()->imgui_drawer() : nullptr;
-  if (!imgui || !window) return;
-  imgui_ = imgui;
-  // The SDK's presenter is detached from the window and never paints: the dialogs are drawn here. Like every call
-  // into the ImGuiDrawer, on the UI thread.
-  window->app_context().CallInUIThreadDeferred(
-      [imgui, this] { imgui->SetPresenterAndImmediateDrawer(nullptr, this); });
-  REXLOG_INFO("[native_x_renderer] the SDK's dialogs (ImGui) are drawn over NativeXRenderer's frames");
-}
+namespace {
 
-void Overlay::Present(IDeviceContext* context, ITextureView* target, uint32_t width, uint32_t height,
-                      rex::ui::Window* window) {
-  if (!pipeline_) return;
-  if (!imgui_) {
-    Attach(window);
-    if (!imgui_) return;
-  }
-  // One draw of the dialogs per presented frame, on the UI thread, where Dear ImGui takes the window's input. The
-  // record it leaves is drawn from the next frame on.
-  if (!draw_requested_.exchange(true)) {
-    rex::ui::ImGuiDrawer* imgui = imgui_;
-    window->app_context().CallInUIThreadDeferred([this, imgui, window] {
-      draw_requested_.store(false);
-      if (!imgui->HasDialogs()) {
-        dialogs_open_.store(false);
-        return;
-      }
-      rex::ui::AppUIDrawContext ui_context(window->GetActualPhysicalWidth(), window->GetActualPhysicalHeight());
-      imgui->Draw(ui_context);
-      // After the record is published: a new dialog is never drawn with the last record of the one before.
-      dialogs_open_.store(true);
-    });
-  }
-  if (!dialogs_open_.load()) {
-    drawing_.draws.clear();
+// What Record draws into: the output's size, no presenter (NativeXRenderer presents itself).
+class RecordContext final : public rex::gpu::OverlayDrawContext {
+ public:
+  RecordContext(uint32_t width, uint32_t height) : OverlayDrawContext(nullptr, width, height) {}
+};
+
+}  // namespace
+
+Overlay::Overlay() : imgui_(std::make_unique<rex::gpu::ImGuiOverlay>(*this)) {}
+
+Overlay::~Overlay() = default;
+
+void Overlay::Record(ImDrawData& draw_data, uint32_t width, uint32_t height) {
+  // The textures first (the font atlas, the achievement icons), then the draws. With no window open ImGuiOverlay
+  // draws nothing and does not call Begin: the record is empty and nothing is drawn over the frame.
+  imgui_->UpdateTextures(draw_data);
+  if (!draw_data.CmdListsCount) {
+    std::lock_guard lock(mutex_);
+    published_ = Frame{};
+    has_published_ = true;
     return;
   }
+  RecordContext context(std::max(width, 1u), std::max(height, 1u));
+  imgui_->Render(context, draw_data);
+}
+
+void Overlay::Present(IDeviceContext* context, ITextureView* target, uint32_t width, uint32_t height) {
+  if (!pipeline_) return;
   {
     std::lock_guard lock(mutex_);
     if (has_published_) {
@@ -228,7 +214,7 @@ bool Overlay::Prepare(TextureEntry& data) {
 void Overlay::Render(IDeviceContext* context, ITextureView* target, uint32_t width, uint32_t height,
                      const Frame& frame) {
   if (!(frame.width > 0.0f) || !(frame.height > 0.0f) || frame.vertices.empty() || frame.indices.empty()) return;
-  uint32_t vertex_bytes = uint32_t(frame.vertices.size() * sizeof(rex::ui::ImmediateVertex));
+  uint32_t vertex_bytes = uint32_t(frame.vertices.size() * sizeof(rex::gpu::OverlayVertex));
   uint32_t index_bytes = uint32_t(frame.indices.size() * sizeof(uint16_t));
   if (!Reserve(device_, vertices_, vertex_capacity_, vertex_bytes, Diligent::BIND_VERTEX_BUFFER,
                "NativeXRenderer overlay vertices") ||
@@ -291,65 +277,65 @@ void Overlay::Render(IDeviceContext* context, ITextureView* target, uint32_t wid
   }
 }
 
-std::unique_ptr<rex::ui::ImmediateTexture> Overlay::CreateTexture(uint32_t width, uint32_t height,
-                                                                  rex::ui::ImmediateTextureFilter filter,
-                                                                  bool is_repeated, const uint8_t* data) {
+rex::Result<std::unique_ptr<rex::gpu::OverlayTexture>> Overlay::CreateTexture(uint32_t width, uint32_t height,
+                                                                              rex::gpu::OverlayTextureFilter filter,
+                                                                              bool repeat,
+                                                                              std::span<const uint8_t> rgba8) {
   (void)filter;
-  (void)is_repeated;
+  (void)repeat;
   auto texture = std::make_unique<Texture>(width, height);
   texture->data = std::make_shared<TextureEntry>();
   texture->data->width = width;
   texture->data->height = height;
-  if (data) texture->data->rgba.assign(data, data + size_t(width) * height * 4);
-  return texture;
+  const size_t size = size_t(width) * height * 4;
+  if (rgba8.size() >= size) texture->data->rgba.assign(rgba8.begin(), rgba8.begin() + ptrdiff_t(size));
+  return std::unique_ptr<rex::gpu::OverlayTexture>(std::move(texture));
 }
 
-void Overlay::Begin(rex::ui::UIDrawContext& ui_draw_context, float width, float height) {
-  ImmediateDrawer::Begin(ui_draw_context, width, height);
+void Overlay::Begin(rex::gpu::OverlayDrawContext& context, float width, float height) {
+  (void)context;
   recording_ = Frame{};
-  recording_.width = coordinate_space_width();
-  recording_.height = coordinate_space_height();
+  recording_.width = width;
+  recording_.height = height;
 }
 
-void Overlay::BeginDrawBatch(const rex::ui::ImmediateDrawBatch& batch) {
+void Overlay::BeginBatch(const rex::gpu::OverlayBatch& batch) {
   batch_vertex_base_ = uint32_t(recording_.vertices.size());
   batch_index_base_ = uint32_t(recording_.indices.size());
-  if (batch.vertices && batch.vertex_count > 0) {
-    recording_.vertices.insert(recording_.vertices.end(), batch.vertices, batch.vertices + batch.vertex_count);
-  }
-  if (batch.indices && batch.index_count > 0) {
-    recording_.indices.insert(recording_.indices.end(), batch.indices, batch.indices + batch.index_count);
+  recording_.vertices.insert(recording_.vertices.end(), batch.vertices.begin(), batch.vertices.end());
+  if (!batch.indices.empty()) {
+    recording_.indices.insert(recording_.indices.end(), batch.indices.begin(), batch.indices.end());
   } else {
     // Not indexed: the vertices in order.
-    for (int i = 0; i < batch.vertex_count && i < 65536; ++i) recording_.indices.push_back(uint16_t(i));
+    for (size_t i = 0; i < batch.vertices.size() && i < 65536; ++i) recording_.indices.push_back(uint16_t(i));
   }
 }
 
-void Overlay::Draw(const rex::ui::ImmediateDraw& draw) {
-  if (draw.primitive_type != rex::ui::ImmediatePrimitiveType::kTriangles || draw.count <= 0) return;
+void Overlay::Draw(const rex::gpu::OverlayDraw& draw) {
+  if (draw.primitive != rex::gpu::OverlayPrimitive::kTriangles || !draw.count) return;
   DrawCommand command;
-  command.first_index = batch_index_base_ + uint32_t(draw.index_offset);
-  command.index_count = uint32_t(draw.count);
+  command.first_index = batch_index_base_ + draw.index_offset;
+  command.index_count = draw.count;
   command.base_vertex = int32_t(batch_vertex_base_) + draw.base_vertex;
   if (draw.texture) {
-    // Only the textures made here. The SDK makes its dialogs' textures (the font atlas, the achievement icons) with
-    // the ImGuiDrawer's current drawer, this one (D91); one made with another drawer is not drawn.
+    // Only the textures made here (every texture of the ImGuiOverlay that feeds this drawer is).
     auto* texture = dynamic_cast<Texture*>(draw.texture);
     if (!texture) return;
     command.texture = texture->data;
   }
-  command.scissor = draw.scissor;
-  command.left = draw.scissor_left;
-  command.top = draw.scissor_top;
-  command.right = draw.scissor_right;
-  command.bottom = draw.scissor_bottom;
+  if (draw.scissor) {
+    command.scissor = true;
+    command.left = draw.scissor->left;
+    command.top = draw.scissor->top;
+    command.right = draw.scissor->right;
+    command.bottom = draw.scissor->bottom;
+  }
   recording_.draws.push_back(std::move(command));
 }
 
-void Overlay::EndDrawBatch() {}
+void Overlay::EndBatch() {}
 
 void Overlay::End() {
-  ImmediateDrawer::End();
   std::lock_guard lock(mutex_);
   published_ = std::move(recording_);
   has_published_ = true;

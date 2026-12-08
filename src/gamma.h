@@ -9,7 +9,7 @@
 
 #pragma once
 
-#include <rex/system/interfaces/graphics.h>
+#include "gpu_hooks.h"
 
 #include <cstdint>
 #include <optional>
@@ -28,7 +28,7 @@ class DisplayGamma {
  public:
   // False if the graphics system cannot report the ramp (SDK patch 0004 missing): Present then shows the
   // front buffer as it is.
-  bool Initialize(Diligent::IRenderDevice* device, rex::system::IGraphicsSystem* graphics);
+  bool Initialize(Diligent::IRenderDevice* device, GpuHooks* graphics);
 
   // The front buffer (`width` × `height`, read through the guest texture `swizzle`, of the guest texture
   // format `guest_format`) through the current ramp, as a texture of the same size. nullptr if off.
@@ -45,8 +45,8 @@ class DisplayGamma {
   bool RampOptions(uint32_t guest_format, uint32_t width, uint32_t height, uint32_t swizzle, BlitOptions& options);
 
   Diligent::IRenderDevice* device_ = nullptr;
-  rex::system::IGraphicsSystem* graphics_ = nullptr;
-  rex::system::GammaRamp ramp_{};
+  GpuHooks* graphics_ = nullptr;
+  GammaRamp ramp_{};
   std::optional<uint64_t> uploaded_version_;
   std::optional<uint32_t> logged_format_;
   // Row 0: the 256-entry table; rows 1-3: the piecewise linear ramp's red, green and blue entries.

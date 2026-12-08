@@ -1,0 +1,39 @@
+name: Integration help
+description: Help bringing up NativeXRenderer in a recompiled game.
+labels: ["integration"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Follow [docs/integrating-a-game.md](https://github.com/ElGuslml/NativeXRenderer/blob/main/docs/integrating-a-game.md) first; this template asks where you are in it.
+  - type: input
+    id: game
+    attributes:
+      label: Game and project
+      description: The game, the project (a link if it is public), its XDK version (`xdkver`), and the NativeXRenderer version you build with.
+    validations:
+      required: true
+  - type: dropdown
+    id: step
+    attributes:
+      label: Step of the checklist
+      options:
+        - Before you start
+        - 1. Map the D3D layer
+        - 2. Write the game side
+        - 3. Verify before rendering (the observer)
+        - 4. Turn it on
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What you did, and where you are stuck
+      description: The entry points you found, the profile you started from (a game with the same XDK version?), the observer's result if you ran it.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: Attach the log of the run, and the trace or observer output if it applies.

@@ -2,7 +2,7 @@
 
 #include "upscaler.h"
 
-#include <rex/logging.h>
+#include <rex/logging/log_category.h>
 
 #include <algorithm>
 #include <cctype>
@@ -308,7 +308,7 @@ bool Upscaler::InitializeFsr(uint32_t output_width, uint32_t output_height) {
     uint32_t width = 0, height = 0;
     Fsr::RenderSize(output_width, output_height, quality, width, height);
     if (!modes.empty()) modes += ", ";
-    modes += fmt::format("{} {}x{}", kNames[quality], width, height);
+    modes += std::format("{} {}x{}", kNames[quality], width, height);
     if (quality == int(mode_)) {
       input_size_[0] = std::min(width, output_width);
       input_size_[1] = std::min(height, output_height);
@@ -374,7 +374,7 @@ bool Upscaler::InitializeDlss(uint32_t output_width, uint32_t output_height) {
     SuperResolutionSourceSettings settings;
     factory_->GetSourceSettings(attribs, settings);
     if (!modes.empty()) modes += ", ";
-    modes += fmt::format("{} {}x{}", entry.name, settings.OptimalInputWidth, settings.OptimalInputHeight);
+    modes += std::format("{} {}x{}", entry.name, settings.OptimalInputWidth, settings.OptimalInputHeight);
     if (entry.mode == mode && settings.OptimalInputWidth && settings.OptimalInputHeight) {
       input_size_[0] = std::min(settings.OptimalInputWidth, output_width);
       input_size_[1] = std::min(settings.OptimalInputHeight, output_height);
@@ -523,12 +523,12 @@ bool Upscaler::EnsureResources(ITexture* color, ITexture* depth, ITexture* outpu
                                          BIND_SHADER_RESOURCE | BIND_RENDER_TARGET));
   if (ok) {
     // The model and the preset asked for (D156); what NGX used is in its own log (native_x_renderer_dlss_log).
-    std::string preset = dlss_preset_ ? fmt::format("render preset {}", char('A' + dlss_preset_ - 1))
+    std::string preset = dlss_preset_ ? std::format("render preset {}", char('A' + dlss_preset_ - 1))
                                       : std::string("render preset 0: NVIDIA's default for the mode");
     REXLOG_INFO("[native_x_renderer] {}: {}x{} to {}x{}, color {}, depth {}; {}", Name(), color_desc.Width,
                 color_desc.Height, output_desc.Width, output_desc.Height,
                 GetTextureFormatAttribs(color_desc.Format).Name, GetTextureFormatAttribs(depth_format).Name,
-                dlss_model_.empty() ? preset : fmt::format("model {} ({})", dlss_model_, preset));
+                dlss_model_.empty() ? preset : std::format("model {} ({})", dlss_model_, preset));
   }
   last_applied_frame_ = UINT32_MAX;  // new resources: no history
   return ok;

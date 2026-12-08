@@ -27,6 +27,8 @@
 
 #pragma once
 
+#include "sdk.h"
+
 #include <native_x_renderer/native_x_renderer.h>
 
 #include <array>
@@ -36,9 +38,9 @@
 #include <utility>
 #include <vector>
 
-namespace rex::graphics {
+namespace rex::gpu {
 class RegisterFile;
-}  // namespace rex::graphics
+}  // namespace rex::gpu
 
 namespace native_x_renderer {
 
@@ -157,7 +159,7 @@ class StateTracker {
 
   // The GPU state after the last finished call (in a draw's Leave, the state that draw runs with), with
   // set_apply_locally on.
-  const rex::graphics::RegisterFile& registers() const { return *registers_; }
+  const rex::xenos::RegisterFile& registers() const { return *registers_; }
   const uint32_t* values() const;
   // Applies every record to the tracker's own register file too, for a consumer that reads registers() (the
   // observer). Off, that file is not kept (D73).
@@ -226,7 +228,7 @@ class StateTracker {
   }
 
   const Profile& profile_;
-  std::unique_ptr<rex::graphics::RegisterFile> registers_;
+  std::unique_ptr<rex::xenos::RegisterFile> registers_;
   std::vector<Pending> stack_;
   bool initialized_ = false;
   // The register groups as runs of consecutive registers, without the registers the library writes only into

@@ -2,8 +2,8 @@
 
 #include "commands.h"
 
-#include <rex/logging.h>
-#include <rex/thread.h>
+#include <rex/logging/log_category.h>
+#include <rex/platform/thread.h>
 
 #include <chrono>
 
@@ -195,7 +195,7 @@ CommandQueue::Waits CommandQueue::Take(std::atomic<uint64_t>& waits, std::atomic
 }
 
 void CommandQueue::Run() {
-  rex::thread::set_current_thread_name("NativeXRenderer");
+  rex::platform::SetCurrentThreadName("NativeXRenderer");
   uint64_t consumed = consumed_.load(std::memory_order_relaxed);
   while (!stop_.load(std::memory_order_acquire)) {
     if (produced_.load(std::memory_order_acquire) == consumed) {

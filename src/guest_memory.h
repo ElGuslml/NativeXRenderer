@@ -30,7 +30,7 @@
 
 #pragma once
 
-#include <rex/graphics/shared_memory.h>
+#include "gpu/xenos/shared_memory.h"
 
 #include <atomic>
 #include <chrono>
@@ -77,17 +77,16 @@ class CheckWorkers {
   std::atomic<uint32_t> next_{0};
 };
 
-class GuestMemory final : public rex::graphics::SharedMemory {
+class GuestMemory final : public rex::gpu::SharedMemory {
  public:
-  GuestMemory(rex::memory::Memory& memory, Diligent::IRenderDevice* device, RecordQueue& queue);
+  GuestMemory(rex::IPhysicalMemory& memory, rex::IPhysicalWriteWatch& watch, Diligent::IRenderDevice* device,
+              RecordQueue& queue);
   ~GuestMemory() override;
 
   bool Initialize();
   // Every page of the guest memory read once through the view the mirror copies from (TranslatePhysical), on a thread
   // of its own, so that the copies find them mapped (D108).
   void MapAhead();
-  // The guest memory it mirrors, for reading guest data on the CPU.
-  using rex::graphics::SharedMemory::memory;
 
   Diligent::IBuffer* buffer() const { return buffer_; }
   // The views the shaders bind: read-only (no memexport) and read-write.
@@ -171,7 +170,7 @@ class GuestMemory final : public rex::graphics::SharedMemory {
     return stats;
   }
   // D181: the end of the highest page ever uploaded into the mirror, in bytes (how much of its 512 MB the game uses).
-  uint64_t highest_uploaded() const { return uint64_t(highest_page_end_) << page_size_log2(); }
+  uint64_t highest_uploaded() const { return uint64_t(highest_page_end_) << GetPageSizeLog2(); }
   // Copies recorded so far (D98: whether a draw's requests copied).
   uint64_t copies() const { return total_copies_; }
   // Copies recorded since the last call (each one ends the render pass in progress).
@@ -263,7 +262,7 @@ class GuestMemory final : public rex::graphics::SharedMemory {
   uint64_t uploaded_bytes_ = 0, unchanged_bytes_ = 0;
   // D181: the global watch that counts the CPU's invalidations (from the faulting thread, inside the SDK's global
   // critical region); the protections counted on the renderer's thread.
-  static void CountInvalidation(const std::unique_lock<std::recursive_mutex>& global_lock, void* context,
+  static void CountInvalidation(void* context,
                                 uint32_t address_first, uint32_t address_last, bool invalidated_by_gpu);
   GlobalWatchHandle invalidation_watch_ = nullptr;
   std::atomic<uint64_t> invalidations_{0}, invalidated_pages_{0};

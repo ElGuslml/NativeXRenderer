@@ -9,11 +9,11 @@
 
 #include <native_x_renderer/native_x_renderer.h>
 
-#include <rex/cvar.h>
-#include <rex/filesystem.h>
-#include <rex/logging.h>
+#include <rex/platform/file.h>
+#include <rex/string/text.h>
+#include <rex/logging/log_category.h>
 
-#include <fmt/format.h>
+#include <format>
 
 #include <algorithm>
 #include <chrono>
@@ -25,6 +25,8 @@
 #include <vector>
 
 #include "DataBlob.h"
+#include "sdk.h"
+#include "settings.h"
 #include "ThreadPool.h"
 #include "PipelineStateCache.h"
 #include "device.h"
@@ -34,29 +36,11 @@
 #include "storage.h"
 #include "targets.h"
 
-REXCVAR_DEFINE_STRING(native_x_renderer_prepare_pipelines, "", "NativeXRenderer",
-                      "Tool mode (D129): compile the pipeline list beside the executable and the stored pipelines for "
-                      "this GPU and driver, write the progress to this file, and quit without starting the game (the "
-                      "launcher's \"Compiling shaders\")")
-    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
-REXCVAR_DEFINE_STRING(native_x_renderer_make_pipeline_list, "", "NativeXRenderer",
-                      "Tool mode (D129): write a pipeline list to this file from the stored pipelines named by "
-                      "native_x_renderer_pipeline_list_inputs, and quit without starting the game")
-    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
-REXCVAR_DEFINE_STRING(native_x_renderer_pipeline_list_inputs, "", "NativeXRenderer",
-                      "The stored pipelines (<TITLEID>.pipelines files) a pipeline list is made from, separated by '|' "
-                      "(D129)")
-    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
-REXCVAR_DECLARE(bool, native_x_renderer);
-REXCVAR_DECLARE(bool, native_x_renderer_pipeline_storage);
-REXCVAR_DECLARE(bool, native_x_renderer_scale_in_constants);
-REXCVAR_DECLARE(std::string, native_x_renderer_antialiasing);
 
 namespace native_x_renderer {
 
 using namespace Diligent;
-namespace rg = rex::graphics;
 
 namespace {
 
@@ -89,15 +73,15 @@ std::string FileIdentity(const std::filesystem::path& path) {
   if (error) return {};
   auto time = std::filesystem::last_write_time(path, error);
   if (error) return {};
-  return fmt::format("{} {}", size, int64_t(time.time_since_epoch().count()));
+  return std::format("{} {}", size, int64_t(time.time_since_epoch().count()));
 }
 
 std::filesystem::path StorageBase(const Profile& profile, const std::filesystem::path& cache_root) {
-  return cache_root / "native_x_renderer" / fmt::format("{:08X}", profile.title_id);
+  return cache_root / "native_x_renderer" / std::format("{:08X}", profile.title_id);
 }
 
 std::filesystem::path ListPath(const Profile& profile) {
-  return rex::filesystem::GetExecutableFolder() / fmt::format("{:08X}.pipelines.list", profile.title_id);
+  return rex::platform::GetExecutableFolder() / std::format("{:08X}.pipelines.list", profile.title_id);
 }
 
 std::filesystem::path With(std::filesystem::path base, const char* extension) {
@@ -107,14 +91,14 @@ std::filesystem::path With(std::filesystem::path base, const char* extension) {
 
 int MakeList(const Profile& profile, const std::filesystem::path& game_data_root) {
   std::vector<std::filesystem::path> inputs;
-  const std::string& joined = REXCVAR_GET(native_x_renderer_pipeline_list_inputs);
+  const std::string& joined = GetSettings().pipeline_list_inputs.Get();
   for (size_t start = 0; start <= joined.size();) {
     size_t end = joined.find('|', start);
     if (end == std::string::npos) end = joined.size();
-    if (end > start) inputs.push_back(rex::to_path(joined.substr(start, end - start)));
+    if (end > start) inputs.push_back(rex::string::to_path(joined.substr(start, end - start)));
     start = end + 1;
   }
-  const std::filesystem::path out = rex::to_path(REXCVAR_GET(native_x_renderer_make_pipeline_list));
+  const std::filesystem::path out = rex::string::to_path(GetSettings().make_pipeline_list.Get());
   if (inputs.empty() || !profile.title_id || (!profile.shader_file_count && !profile.read_shader_archives)) {
     REXLOG_ERROR("[native_x_renderer] make_pipeline_list: no inputs, or the profile names no title, no shader files "
                  "and no archive reader");
@@ -144,7 +128,7 @@ int MakeList(const Profile& profile, const std::filesystem::path& game_data_root
 
 int Prepare(const Profile& profile, const std::filesystem::path& game_data_root,
             const std::filesystem::path& cache_root) {
-  ProgressFile progress(rex::to_path(REXCVAR_GET(native_x_renderer_prepare_pipelines)));
+  ProgressFile progress(rex::string::to_path(GetSettings().prepare_pipelines.Get()));
   auto fail = [&](const char* reason) {
     REXLOG_ERROR("[native_x_renderer] prepare_pipelines: {}", reason);
     progress.Write("failed", 0, 0, reason);
@@ -152,10 +136,9 @@ int Prepare(const Profile& profile, const std::filesystem::path& game_data_root,
   };
   progress.Write("starting", 0, 0);
   if (!profile.title_id) return fail("the profile names no title");
-  if (!REXCVAR_GET(native_x_renderer)) return fail("NativeXRenderer is off: the Xenos path draws");
-  if (cache_root.empty() || !REXCVAR_GET(native_x_renderer_pipeline_storage)) return fail("no pipeline storage");
+  if (cache_root.empty() || !GetSettings().pipeline_storage.Get()) return fail("no pipeline storage");
   // A translation with the render scale written into it is the window's (D128): nothing to prepare ahead.
-  if (!REXCVAR_GET(native_x_renderer_scale_in_constants)) return fail("native_x_renderer_scale_in_constants is off");
+  if (!GetSettings().scale_in_constants.Get()) return fail("native_x_renderer_scale_in_constants is off");
   const auto start = std::chrono::steady_clock::now();
 
   // The list, resolved with the player's copy of the game.
@@ -214,7 +197,7 @@ int Prepare(const Profile& profile, const std::filesystem::path& game_data_root,
   const unsigned cores = std::max(4u, std::thread::hardware_concurrency());
   const unsigned translators = std::clamp(cores / 6, 2u, 4u);
   Device device;
-  const bool fsr = REXCVAR_GET(native_x_renderer_antialiasing).rfind("fsr", 0) == 0;
+  const bool fsr = GetSettings().antialiasing.Get().rfind("fsr", 0) == 0;
   if (!device.Create(nullptr, fsr, cores - translators)) return fail("no Vulkan device");
   IRenderDevice* render_device = device.device();
   ShaderCache shader_cache;
@@ -242,24 +225,24 @@ int Prepare(const Profile& profile, const std::filesystem::path& game_data_root,
     shader_cache.Get(rg::xenos::ShaderType(shader.type), shader.ucode.data(), uint32_t(shader.ucode.size()));
   }
   struct Translation {
-    rg::SpirvShader* shader;
+    rg::SPIRVShader* shader;
     uint64_t modification;
     bool done;
   };
   std::vector<Translation> pending_translations;
-  std::set<std::pair<const rg::SpirvShader*, uint64_t>> queued;
-  auto queue_translation = [&](rg::SpirvShader* shader, uint64_t modification) {
+  std::set<std::pair<const rg::SPIRVShader*, uint64_t>> queued;
+  auto queue_translation = [&](rg::SPIRVShader* shader, uint64_t modification) {
     if (queued.emplace(shader, modification).second) pending_translations.push_back({shader, modification, false});
   };
   for (const auto& t : translations) {
-    if (rg::SpirvShader* shader = shader_cache.Find(rg::xenos::ShaderType(t.type), t.hash)) {
+    if (rg::SPIRVShader* shader = shader_cache.Find(rg::xenos::ShaderType(t.type), t.hash)) {
       queue_translation(shader, t.modification);
     }
   }
   struct Stored {
-    rg::SpirvShader* vertex_shader;
+    rg::SPIRVShader* vertex_shader;
     uint64_t vertex_modification;
-    rg::SpirvShader* pixel_shader;
+    rg::SPIRVShader* pixel_shader;
     uint64_t pixel_modification;
     PipelineState state;
     Pipeline* pipeline;
@@ -355,13 +338,13 @@ int Prepare(const Profile& profile, const std::filesystem::path& game_data_root,
   // The stamp: for which executable and libraries, list and driver this was done. The launcher compares it.
   {
     // The game's executable and the SDK's libraries beside it (rex*.dll: the shader translator is the SDK's).
-    const std::filesystem::path exe = rex::filesystem::GetExecutablePath();
+    const std::filesystem::path exe = rex::platform::GetExecutablePath();
     std::ofstream stamp(With(base, ".prepared"), std::ios::binary | std::ios::trunc);
     stamp << "native_x_renderer prepared 1\n";
     std::vector<std::filesystem::path> files{exe};
     std::error_code error;
     for (const auto& entry : std::filesystem::directory_iterator(exe.parent_path(), error)) {
-      std::string lower = rex::path_to_utf8(entry.path().filename());
+      std::string lower = rex::string::PathToUTF8(entry.path().filename());
       std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return char(std::tolower(c)); });
       if (lower.rfind("rex", 0) == 0 && lower.size() > 4 && lower.compare(lower.size() - 4, 4, ".dll") == 0) {
         files.push_back(entry.path());
@@ -369,10 +352,10 @@ int Prepare(const Profile& profile, const std::filesystem::path& game_data_root,
     }
     for (const auto& file : files) {
       std::string identity = FileIdentity(file);
-      if (!identity.empty()) stamp << "file " << identity << ' ' << rex::path_to_utf8(file.filename()) << '\n';
+      if (!identity.empty()) stamp << "file " << identity << ' ' << rex::string::PathToUTF8(file.filename()) << '\n';
     }
     std::string list_identity = FileIdentity(list_path);
-    if (!list_identity.empty()) stamp << "file " << list_identity << ' ' << rex::path_to_utf8(list_path.filename()) << '\n';
+    if (!list_identity.empty()) stamp << "file " << list_identity << ' ' << rex::string::PathToUTF8(list_path.filename()) << '\n';
     stamp << "driver " << device.DriverIdentity() << '\n';
   }
   progress.Write("done", done, total);
@@ -392,13 +375,13 @@ int Prepare(const Profile& profile, const std::filesystem::path& game_data_root,
 }  // namespace
 
 bool ToolModeRequested() {
-  return !REXCVAR_GET(native_x_renderer_prepare_pipelines).empty() ||
-         !REXCVAR_GET(native_x_renderer_make_pipeline_list).empty();
+  return !GetSettings().prepare_pipelines.Get().empty() ||
+         !GetSettings().make_pipeline_list.Get().empty();
 }
 
 int RunToolMode(const Profile& profile, const std::filesystem::path& game_data_root,
                 const std::filesystem::path& cache_root) {
-  if (!REXCVAR_GET(native_x_renderer_make_pipeline_list).empty()) return MakeList(profile, game_data_root);
+  if (!GetSettings().make_pipeline_list.Get().empty()) return MakeList(profile, game_data_root);
   return Prepare(profile, game_data_root, cache_root);
 }
 

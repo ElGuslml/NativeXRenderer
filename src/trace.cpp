@@ -13,14 +13,13 @@
 // When it is off the hooks never call into this file.
 
 #include "trace.h"
+#include "settings.h"
 
 #include "internal.h"
 
-#include <rex/cvar.h>
-#include <rex/logging.h>
-#include <rex/ui/keybinds.h>
+#include <rex/logging/log_category.h>
 
-#include <fmt/format.h>
+#include <format>
 
 #include <algorithm>
 #include <atomic>
@@ -29,15 +28,6 @@
 #include <string_view>
 #include <vector>
 
-REXCVAR_DEFINE_BOOL(native_x_renderer_trace, false, "NativeXRenderer",
-                    "Count the game's D3D calls per frame and log a summary; the trace key or "
-                    "native_x_renderer_trace_dump_at dumps whole frames, call by call");
-REXCVAR_DEFINE_INT32(native_x_renderer_trace_interval, 300, "NativeXRenderer",
-                     "Trace: log the call counts of one frame every this many frames (0 = never)");
-REXCVAR_DEFINE_INT32(native_x_renderer_trace_dump_frames, 1, "NativeXRenderer",
-                     "Trace: how many consecutive frames one dump covers");
-REXCVAR_DEFINE_INT32(native_x_renderer_trace_dump_at, 0, "NativeXRenderer",
-                     "Trace: dump the frame with this number without pressing the key (0 = off)");
 
 namespace native_x_renderer::trace {
 namespace {
@@ -84,10 +74,10 @@ std::string FormatArguments(const CallInfo& info, const Pending& p) {
       // The device is the same in every call; the dump header prints it once.
     } else if (name.front() == '.') {
       if (!out.empty()) out += ' ';
-      out += fmt::format("{}={}", name.substr(1), p.f1);
+      out += std::format("{}={}", name.substr(1), p.f1);
     } else {
       if (!out.empty()) out += ' ';
-      out += fmt::format("{}={:#x}", name, p.r[index]);
+      out += std::format("{}={:#x}", name, p.r[index]);
     }
     ++index;
     if (end == std::string_view::npos) break;
@@ -100,18 +90,18 @@ std::string FormatArguments(const CallInfo& info, const Pending& p) {
 std::string DrawState(const uint8_t* base, uint32_t device) {
   const DeviceLayout& d = g_profile->device;
   auto at = [&](uint32_t offset) { return offset != kUnknown ? Load32(base, device + offset) : 0u; };
-  std::string out = fmt::format("vs={:#x} ps={:#x} decl={:#x} ib={:#x} rt0={:#x} ds={:#x}", at(d.vertex_shader),
+  std::string out = std::format("vs={:#x} ps={:#x} decl={:#x} ib={:#x} rt0={:#x} ds={:#x}", at(d.vertex_shader),
                                 at(d.pixel_shader), at(d.vertex_declaration), at(d.index_buffer),
                                 at(d.render_targets), at(d.depth_stencil));
   // RB_SURFACE_INFO, RB_COLOR_INFO, RB_DEPTH_INFO: the first three registers of the 0x2000 group.
   for (const auto& group : d.register_groups) {
     if (group.count && group.first_register == 0x2000) {
-      out += fmt::format(" surface={:#x} color={:#x} depth={:#x}", Load32(base, device + group.offset),
+      out += std::format(" surface={:#x} color={:#x} depth={:#x}", Load32(base, device + group.offset),
                          Load32(base, device + group.offset + 4), Load32(base, device + group.offset + 8));
     }
   }
-  if (d.predication_mask != kUnknown) out += fmt::format(" pred={:#x}", at(d.predication_mask));
-  if (d.flags != kUnknown) out += fmt::format(" flags={:#010x}", at(d.flags));
+  if (d.predication_mask != kUnknown) out += std::format(" pred={:#x}", at(d.predication_mask));
+  if (d.flags != kUnknown) out += std::format(" flags={:#010x}", at(d.flags));
   return out;
 }
 
@@ -124,19 +114,19 @@ std::string Detail(const uint8_t* base, const Pending& p) {
     std::string size;
     if (o.surface_size != kUnknown) {
       uint32_t v = Load32(base, s + o.surface_size);
-      size = fmt::format(" {}x{}", o.surface_width_minus_one.Get(v) + 1, o.surface_height_minus_one.Get(v) + 1);
+      size = std::format(" {}x{}", o.surface_width_minus_one.Get(v) + 1, o.surface_height_minus_one.Get(v) + 1);
     }
-    return fmt::format(" [surface info={:#x} color/depth info={:#x}{}]", Load32(base, s + o.surface_info),
+    return std::format(" [surface info={:#x} color/depth info={:#x}{}]", Load32(base, s + o.surface_info),
                        Load32(base, s + o.surface_color_depth_info), size);
   };
   auto texture = [&](uint32_t t) {
     // The texture object's 6-dword fetch constant (ObjectLayout): dword 1 = base and format, 2 = size.
     if (!t || o.texture_fetch == kUnknown) return std::string();
-    return fmt::format(" [fetch1={:#x} fetch2={:#x}]", Load32(base, t + o.texture_fetch + 4),
+    return std::format(" [fetch1={:#x} fetch2={:#x}]", Load32(base, t + o.texture_fetch + 4),
                        Load32(base, t + o.texture_fetch + 8));
   };
   auto rect = [&](uint32_t r) {
-    return r ? fmt::format(" [rect {} {} {} {}]", Load32(base, r), Load32(base, r + 4), Load32(base, r + 8),
+    return r ? std::format(" [rect {} {} {} {}]", Load32(base, r), Load32(base, r + 4), Load32(base, r + 8),
                            Load32(base, r + 12))
              : std::string();
   };
@@ -150,7 +140,7 @@ std::string Detail(const uint8_t* base, const Pending& p) {
     case Call::kResolve:
       return rect(p.r[2]) + texture(p.r[3]);
     case Call::kClearF:
-      return rect(p.r[2]) + (p.r[3] ? fmt::format(" [color {} {} {} {}]", LoadFloat(base, p.r[3]),
+      return rect(p.r[2]) + (p.r[3] ? std::format(" [color {} {} {} {}]", LoadFloat(base, p.r[3]),
                                                   LoadFloat(base, p.r[3] + 4), LoadFloat(base, p.r[3] + 8),
                                                   LoadFloat(base, p.r[3] + 12))
                                     : std::string());
@@ -166,7 +156,7 @@ std::string Detail(const uint8_t* base, const Pending& p) {
     case Call::kIndexBufferLock:
     case Call::kIndexBufferUnlock:
       if (!p.r[0] || o.buffer_address == kUnknown || o.buffer_size == kUnknown) return {};
-      return fmt::format(" [base={:#x} size={:#x}]", Load32(base, p.r[0] + o.buffer_address),
+      return std::format(" [base={:#x} size={:#x}]", Load32(base, p.r[0] + o.buffer_address),
                          Load32(base, p.r[0] + o.buffer_size));
     case Call::kTextureUnlock:
       return texture(p.r[0]);
@@ -180,9 +170,9 @@ void LogCounts(uint32_t frame, const std::array<std::array<uint32_t, kCallCount>
   for (size_t i = 0; i < kCallCount; ++i) {
     uint32_t engine = counts[0][i], internal = counts[1][i], other = counts[2][i];
     if (!engine && !internal && !other) continue;
-    line += fmt::format(" {}={}", Info(Call(i)).name, engine);
-    if (internal) line += fmt::format("+{}i", internal);
-    if (other) line += fmt::format("+{}t", other);
+    line += std::format(" {}={}", Info(Call(i)).name, engine);
+    if (internal) line += std::format("+{}i", internal);
+    if (other) line += std::format("+{}t", other);
   }
   REXLOG_INFO("[native_x_renderer] trace frame {} (engine+internal(i)+other threads(t)):{}", frame, line);
 }
@@ -195,7 +185,7 @@ void OnFrameEnd(uint32_t frame) {
     for (size_t i = 0; i < kCallCount; ++i) counts[k][i] = g_counts[k][i].exchange(0, std::memory_order_relaxed);
   }
 
-  int32_t interval = REXCVAR_GET(native_x_renderer_trace_interval);
+  int32_t interval = GetSettings().trace_interval.Get();
   bool dumping = g_dump_left.load(std::memory_order_relaxed) > 0;
   if (dumping || (interval > 0 && frame % uint32_t(interval) == 0)) LogCounts(frame, counts);
   if (g_device_changed.exchange(false)) {
@@ -214,10 +204,10 @@ void OnFrameEnd(uint32_t frame) {
   }
 
   // Start a dump with the next frame.
-  int32_t dump_at = REXCVAR_GET(native_x_renderer_trace_dump_at);
+  int32_t dump_at = GetSettings().trace_dump_at.Get();
   bool at_frame = dump_at > 0 && frame + 1 == uint32_t(dump_at);
   if ((g_dump_requested.exchange(false) || at_frame) && g_dump_left.load() <= 0) {
-    int32_t frames = std::max(1, REXCVAR_GET(native_x_renderer_trace_dump_frames));
+    int32_t frames = std::max(1, GetSettings().trace_dump_frames.Get());
     g_dump_sequence = 0;
     REXLOG_INFO("[native_x_renderer] trace: dumping frames {}..{} (device {:#x}, render thread {})", frame + 1,
                 frame + frames, g_device.load(), CurrentThreadId());
@@ -227,15 +217,15 @@ void OnFrameEnd(uint32_t frame) {
 
 bool Initialize(const Profile& profile) {
   g_profile = &profile;
-  if (!REXCVAR_GET(native_x_renderer_trace)) {
+  if (!GetSettings().trace.Get()) {
     return false;
   }
-  rex::ui::RegisterBind("bind_native_x_renderer_trace", "F9", "NativeXRenderer: dump the next frame's D3D calls",
+  internal::RegisterHotkey("trace", "F9", "NativeXRenderer: dump the next frame's D3D calls",
                         [] { g_dump_requested.store(true); });
-  REXLOG_INFO("[native_x_renderer] trace on: summary every {} frames, F9 (bind_native_x_renderer_trace) dumps {} frame(s){}",
-              REXCVAR_GET(native_x_renderer_trace_interval), REXCVAR_GET(native_x_renderer_trace_dump_frames),
-              REXCVAR_GET(native_x_renderer_trace_dump_at) > 0
-                  ? fmt::format(", automatic dump at frame {}", REXCVAR_GET(native_x_renderer_trace_dump_at))
+  REXLOG_INFO("[native_x_renderer] trace on: summary every {} frames, F9 dumps {} frame(s){}",
+              GetSettings().trace_interval.Get(), GetSettings().trace_dump_frames.Get(),
+              GetSettings().trace_dump_at.Get() > 0
+                  ? std::format(", automatic dump at frame {}", GetSettings().trace_dump_at.Get())
                   : std::string());
   return true;
 }
@@ -271,19 +261,19 @@ void OnLeave(Call call, PPCContext& ctx, uint8_t* base) {
   t_stack.pop_back();
   if (g_dump_left.load(std::memory_order_relaxed) <= 0) return;
 
-  std::string line = fmt::format("{}{} {}", std::string(2 * t_stack.size(), ' '), info.name, FormatArguments(info, p));
+  std::string line = std::format("{}{} {}", std::string(2 * t_stack.size(), ' '), info.name, FormatArguments(info, p));
   std::string detail = Detail(base, p);
   if (!detail.empty()) line += detail;
   if (!p.state.empty()) line += " | " + p.state;
-  line += fmt::format(" -> {:#x} from {:#x} < {:#x}", ctx.r3.u32, p.lr, p.outer_lr);
+  line += std::format(" -> {:#x} from {:#x} < {:#x}", ctx.r3.u32, p.lr, p.outer_lr);
   const DeviceLayout& d = g_profile->device;
   if (p.write_before && d.command_buffer_write != kUnknown) {
     uint32_t after = Load32(base, p.r[0] + d.command_buffer_write);
-    line += fmt::format(" cb {:#x}..{:#x}", p.write_before, after);
+    line += std::format(" cb {:#x}..{:#x}", p.write_before, after);
   }
-  if (p.other_thread) line += fmt::format(" thread={}", CurrentThreadId());
+  if (p.other_thread) line += std::format(" thread={}", CurrentThreadId());
   std::lock_guard lock(g_dump_mutex);
-  g_dump_lines.push_back(fmt::format("#{} {}", g_dump_sequence++, line));
+  g_dump_lines.push_back(std::format("#{} {}", g_dump_sequence++, line));
 }
 
 }  // namespace native_x_renderer::trace

@@ -1,0 +1,16 @@
+name: Feature request
+description: Something NativeXRenderer could do for every game, or that a game needs from the core.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What and why
+      description: What it would do, and which game or problem asks for it.
+    validations:
+      required: true
+  - type: textarea
+    id: how
+    attributes:
+      label: A general form
+      description: NativeXRenderer has no game-specific code. How could it be a setting, a profile field or a function that any game can use?

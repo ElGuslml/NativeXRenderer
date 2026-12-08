@@ -14,13 +14,13 @@
 
 #pragma once
 
-#include <rex/hook.h>
+#include <rex/ppc/hook.h>
 
 #include <native_x_renderer/native_x_renderer.h>
 
 namespace native_x_renderer::detail {
 
-// True while a feature needs the hooks (the trace). Set once by Initialize(), before the guest starts.
+// True while a feature needs the hooks (the trace). Set once when the native driver starts, before the guest runs.
 extern bool g_hooks_active;
 
 void Enter(Call call, PPCContext& ctx, uint8_t* base);

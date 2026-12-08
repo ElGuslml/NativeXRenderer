@@ -1,16 +1,15 @@
 // NativeXRenderer - see state.h.
 
 #include "state.h"
+#include "sdk.h"
+#include "settings.h"
 
 #include "internal.h"
 
-#include <rex/cvar.h>
-#include <rex/graphics/register_file.h>
-#include <rex/logging.h>
-#include <rex/system/kernel_state.h>
-#include <rex/system/xmemory.h>
+#include <rex/xenos/register.h>
+#include <rex/logging/log_category.h>
 
-#include <fmt/format.h>
+#include <format>
 #include <xxhash.h>
 
 #include <algorithm>
@@ -20,10 +19,6 @@
 #include <iterator>
 #include <string>
 
-REXCVAR_DEFINE_BOOL(native_x_renderer_packet_data_physical, true, "NativeXRenderer",
-                    "The data a command buffer packet points at (a shader's microcode, its literal constants) read "
-                    "through the SDK's view of physical memory, as the GPU reads it (D186); false: through the guest's "
-                    "view, as before (a game that frees a shader its frame still uses then faults: Guitar Hero II)");
 
 namespace native_x_renderer {
 namespace {
@@ -61,10 +56,9 @@ uint32_t PhysicalToVirtual(uint32_t physical) { return 0xA0000000u | (physical &
 // leaves those pages without access there, and reading them faulted; on the console the GPU reads the memory as it was,
 // and so does the SDK's command processor. Other addresses: the guest's view (GuestPointer).
 const uint8_t* PacketData(const uint8_t* base, uint32_t address) {
-  static const bool physical_view = REXCVAR_GET(native_x_renderer_packet_data_physical);
+  static const bool physical_view = GetSettings().packet_data_physical.Get();
   if (physical_view && address >= 0xA0000000u && address < 0xC0000000u) {
-    static const uint8_t* const physical = rex::system::kernel_state()->memory()->TranslatePhysical<const uint8_t*>(0);
-    return physical + (address & 0x1FFFFFFFu);
+    return internal::PhysicalPointer(address & 0x1FFFFFFFu);
   }
   return GuestPointer(base, address);
 }
@@ -242,7 +236,7 @@ uint32_t DirtySlots(uint64_t mask, uint32_t slot0_bit) { return uint32_t(BitReve
 bool DeviceLayoutComplete(const DeviceLayout& d, const char* feature) {
   std::string missing;
   auto need = [&](uint32_t offset, const char* name) {
-    if (offset == kUnknown) missing += fmt::format("{}{}", missing.empty() ? "" : ", ", name);
+    if (offset == kUnknown) missing += std::format("{}{}", missing.empty() ? "" : ", ", name);
   };
   need(d.command_buffer_write, "command_buffer_write");
   need(d.vs_constants_dirty, "vs_constants_dirty");
@@ -272,7 +266,7 @@ void PacketScan::Clear() {
 const StateTracker::Program StateTracker::kNoProgram{};
 
 StateTracker::StateTracker(const Profile& profile)
-    : profile_(profile), registers_(std::make_unique<rex::graphics::RegisterFile>()) {
+    : profile_(profile), registers_(std::make_unique<rex::xenos::RegisterFile>()) {
   for (const auto& g : profile_.device.register_groups) {
     uint32_t run = 0;
     for (uint32_t i = 0; i <= g.count; ++i) {
@@ -295,13 +289,13 @@ StateTracker::StateTracker(const Profile& profile)
   }
   for (ShadowSpan& span : run_spans_) span.seen.assign(span.size, 0);
   bool_loop_seen_.assign(4 * kBoolLoopDwords, 0);
-  in_shadow_run_.assign((rex::graphics::RegisterFile::kRegisterCount + 63) / 64, 0);
+  in_shadow_run_.assign((rex::xenos::RegisterFile::kRegisterCount + 63) / 64, 0);
   for (const ShadowRun& run : shadow_runs_) {
     for (uint32_t r = run.first_register; r < run.first_register + run.count; ++r) {
-      if (r < rex::graphics::RegisterFile::kRegisterCount) in_shadow_run_[r >> 6] |= uint64_t(1) << (r & 63);
+      if (r < rex::xenos::RegisterFile::kRegisterCount) in_shadow_run_[r >> 6] |= uint64_t(1) << (r & 63);
     }
   }
-  image_ = std::make_unique<uint32_t[]>(rex::graphics::RegisterFile::kRegisterCount);
+  image_ = std::make_unique<uint32_t[]>(rex::xenos::RegisterFile::kRegisterCount);
   Reset();
 }
 
@@ -312,7 +306,7 @@ const uint32_t* StateTracker::values() const { return registers_->values; }
 void StateTracker::Reset() {
   std::fill(std::begin(registers_->values), std::end(registers_->values), 0u);
   // Both files start zeroed: the tracker's and the renderer's, which the records build (D73).
-  std::fill_n(image_.get(), rex::graphics::RegisterFile::kRegisterCount, 0u);
+  std::fill_n(image_.get(), rex::xenos::RegisterFile::kRegisterCount, 0u);
   initialized_ = false;
   fetch_overridden_ = {};
   programs_ = {};
@@ -638,7 +632,7 @@ void StateTracker::Gather(const Pending& p, Call call, bool draw, const uint8_t*
   }
 
   for (const auto& [reg, value] : scan_.writes) {
-    if (reg >= rex::graphics::RegisterFile::kRegisterCount) continue;
+    if (reg >= rex::xenos::RegisterFile::kRegisterCount) continue;
     // A draw's render state is the shadow's, sent below over whatever its packets wrote (D139: those writes were
     // compared and recorded first, for nothing).
     if (draw && ((in_shadow_run_[reg >> 6] >> (reg & 63)) & 1)) continue;
@@ -661,7 +655,7 @@ void StateTracker::Gather(const Pending& p, Call call, bool draw, const uint8_t*
     }
   }
   for (const auto& [reg, value] : scan_.loads) {
-    if (reg < rex::graphics::RegisterFile::kRegisterCount) SendValue(reg, value);
+    if (reg < rex::xenos::RegisterFile::kRegisterCount) SendValue(reg, value);
   }
   for (const auto& load : scan_.shader_loads) {
     if (load.type >= 2) continue;

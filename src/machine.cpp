@@ -2,7 +2,7 @@
 
 #include "machine.h"
 
-#include <fmt/format.h>
+#include <format>
 
 #include <bitset>
 #include <functional>
@@ -72,7 +72,7 @@ std::string Describe() {
     kinds = " (";
     bool first = true;
     for (const auto& [efficiency, counts] : classes) {
-      kinds += fmt::format("{}{} of efficiency class {} with {} logical processors", first ? "" : ", ", counts.first,
+      kinds += std::format("{}{} of efficiency class {} with {} logical processors", first ? "" : ", ", counts.first,
                            efficiency, counts.second);
       first = false;
     }
@@ -84,7 +84,7 @@ std::string Describe() {
   memory.dwLength = sizeof(memory);
   GlobalMemoryStatusEx(&memory);
   const int parked = Parked(mask);
-  return fmt::format("{}, {} cores{} and {} logical processors; the process on {} of them (mask {:#x}, {} parked now); "
+  return std::format("{}, {} cores{} and {} logical processors; the process on {} of them (mask {:#x}, {} parked now); "
                      "{:.1f} GB of memory",
                      name, cores, kinds, logical, allowed, mask, parked < 0 ? std::string("unknown how many") :
                      std::to_string(parked), double(memory.ullTotalPhys) / double(1ull << 30));

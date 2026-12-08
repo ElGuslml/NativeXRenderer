@@ -1,10 +1,10 @@
 // NativeXRenderer - see guest_memory.h.
 
 #include "guest_memory.h"
+#include "settings.h"
 
-#include <rex/cvar.h>
-#include <rex/logging.h>
-#include <rex/system/xmemory.h>
+#include <rex/logging/log_category.h>
+#include "internal.h"
 
 #include <algorithm>
 #include <chrono>
@@ -18,18 +18,6 @@
 
 #include <xxhash.h>
 
-REXCVAR_DEFINE_BOOL(native_x_renderer_unwatch_rewritten, true, "NativeXRenderer",
-                    "Guest memory pages the game rewrites every frame are compared by hash at each use instead of "
-                    "being watched for writes (D97)");
-REXCVAR_DEFINE_BOOL(native_x_renderer_map_guest_memory, true, "NativeXRenderer",
-                    "Every guest memory page read once on a thread of its own when the draw path starts, so that the "
-                    "renderer's copies of new data (a screen's textures) do not map each page as they read it (D108)");
-REXCVAR_DEFINE_BOOL(native_x_renderer_compare_unwatched, true, "NativeXRenderer",
-                    "Pages left unwatched (D97) are compared with a copy of what the mirror holds, kept on the CPU, "
-                    "instead of by hash (D110)");
-REXCVAR_DEFINE_INT32(native_x_renderer_memory_check_threads, -1, "NativeXRenderer",
-                     "Threads that compare and copy the guest memory pages a batch of draws needs, with the renderer's "
-                     "(D150): -1 from the processor's threads (none below 8, up to 3), 0 none");
 
 namespace native_x_renderer {
 
@@ -110,8 +98,9 @@ void CheckWorkers::Run(uint32_t n, uint32_t chunk, const std::function<void(uint
   done_.wait(lock, [&] { return !active_; });
 }
 
-GuestMemory::GuestMemory(rex::memory::Memory& memory, IRenderDevice* device, RecordQueue& queue)
-    : SharedMemory(memory), device_(device), queue_(queue) {}
+GuestMemory::GuestMemory(rex::IPhysicalMemory& memory, rex::IPhysicalWriteWatch& watch, IRenderDevice* device,
+                         RecordQueue& queue)
+    : SharedMemory(memory, watch), device_(device), queue_(queue) {}
 
 GuestMemory::~GuestMemory() {
   if (invalidation_watch_) UnregisterGlobalWatch(invalidation_watch_);
@@ -122,10 +111,10 @@ GuestMemory::~GuestMemory() {
 
 bool GuestMemory::Initialize() {
   InitializeCommon();
-  page_hashes_.assign(kBufferSize >> page_size_log2(), 0);
-  page_writes_.assign(kBufferSize >> page_size_log2(), PageWrites{});
-  checked_window_.assign(kBufferSize >> page_size_log2(), 0);
-  copied_batch_.assign(kBufferSize >> page_size_log2(), 0);
+  page_hashes_.assign(kBufferSize >> GetPageSizeLog2(), 0);
+  page_writes_.assign(kBufferSize >> GetPageSizeLog2(), PageWrites{});
+  checked_window_.assign(kBufferSize >> GetPageSizeLog2(), 0);
+  copied_batch_.assign(kBufferSize >> GetPageSizeLog2(), 0);
   BufferDesc desc;
   desc.Name = "NativeXRenderer guest memory";
   desc.Size = kBufferSize;
@@ -140,7 +129,7 @@ bool GuestMemory::Initialize() {
   srv_ = buffer_->GetDefaultView(BUFFER_VIEW_SHADER_RESOURCE);
   uav_ = buffer_->GetDefaultView(BUFFER_VIEW_UNORDERED_ACCESS);
   invalidation_watch_ = RegisterGlobalWatch(CountInvalidation, this);
-  if (REXCVAR_GET(native_x_renderer_map_guest_memory)) MapAhead();
+  if (GetSettings().map_guest_memory.Get()) MapAhead();
   // D110: address space only; the blocks the unwatched pages fall in are committed as they are first copied.
   copy_ = static_cast<uint8_t*>(VirtualAlloc(nullptr, kBufferSize, MEM_RESERVE, PAGE_NOACCESS));
   if (!copy_) {
@@ -148,9 +137,9 @@ bool GuestMemory::Initialize() {
                 kBufferSize >> 20);
   }
   copy_committed_.assign(kBufferSize / kCopyCommitSize, false);
-  copy_valid_.assign(kBufferSize >> page_size_log2(), false);
-  compare_unwatched_ = copy_ && REXCVAR_GET(native_x_renderer_compare_unwatched);
-  int32_t threads = REXCVAR_GET(native_x_renderer_memory_check_threads);
+  copy_valid_.assign(kBufferSize >> GetPageSizeLog2(), false);
+  compare_unwatched_ = copy_ && GetSettings().compare_unwatched.Get();
+  int32_t threads = GetSettings().memory_check_threads.Get();
   if (threads < 0) threads = std::clamp(int32_t(std::thread::hardware_concurrency()) / 4 - 1, 0, 3);
   workers_ = std::make_unique<CheckWorkers>(uint32_t(std::min(threads, 8)));
   REXLOG_INFO("[native_x_renderer] guest memory: {} threads check the pages of a batch of draws with the renderer's "
@@ -165,7 +154,7 @@ void GuestMemory::MapAhead() {
   // once, 64 KB at a time, with ReadProcessMemory: a page the SDK keeps without access (a range whose data comes
   // from the GPU) fails the read instead of raising the exception its handlers would take for the game's access;
   // a 64 KB block that fails is read page by page. Below normal priority, about 130 ms for 512 MB.
-  const uint8_t* base = memory().TranslatePhysical<const uint8_t*>(0);
+  const uint8_t* base = internal::PhysicalPointer(0);
   map_thread_ = std::thread([this, base] {
     SetThreadDescription(GetCurrentThread(), L"NativeXRenderer guest memory mapping");
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
@@ -186,17 +175,17 @@ void GuestMemory::MapAhead() {
   });
 }
 
-void GuestMemory::CountInvalidation(const std::unique_lock<std::recursive_mutex>&, void* context,
-                                    uint32_t address_first, uint32_t address_last, bool invalidated_by_gpu) {
+void GuestMemory::CountInvalidation(void* context, uint32_t address_first, uint32_t address_last,
+                                    bool invalidated_by_gpu) {
   if (invalidated_by_gpu || address_last < address_first) return;
   auto* self = static_cast<GuestMemory*>(context);
   self->invalidations_.fetch_add(1, std::memory_order_relaxed);
-  self->invalidated_pages_.fetch_add(((address_last - address_first) >> self->page_size_log2()) + 1,
+  self->invalidated_pages_.fetch_add(((address_last - address_first) >> self->GetPageSizeLog2()) + 1,
                                      std::memory_order_relaxed);
 }
 
 bool GuestMemory::UploadRanges(const std::vector<std::pair<uint32_t, uint32_t>>& upload_page_ranges) {
-  const uint32_t page_shift = page_size_log2();
+  const uint32_t page_shift = GetPageSizeLog2();
   const uint32_t page_size = UINT32_C(1) << page_shift;
   for (const auto& [page_first, page_count] : upload_page_ranges) {
     highest_page_end_ = std::max(highest_page_end_, page_first + page_count);
@@ -252,7 +241,7 @@ bool GuestMemory::UploadRanges(const std::vector<std::pair<uint32_t, uint32_t>>&
     for (uint32_t i = first; i < end; ++i) {
       Check& check = checks_[i];
       const uint32_t start = check.page << page_shift;
-      const uint8_t* data = memory().TranslatePhysical<const uint8_t*>(start);
+      const uint8_t* data = internal::PhysicalPointer(start);
       if (check.kind == CheckKind::kCompare) {
         check.unchanged = UnwatchedUnchanged(check.page);
         if (!check.unchanged) std::memcpy(copy_ + start, data, page_size);
@@ -319,13 +308,13 @@ bool GuestMemory::UploadRanges(const std::vector<std::pair<uint32_t, uint32_t>>&
 
 bool GuestMemory::UnwatchedUnchanged(uint32_t page) const {
   if (!copy_valid_[page]) return false;
-  const uint32_t page_shift = page_size_log2();
+  const uint32_t page_shift = GetPageSizeLog2();
   const uint32_t start = page << page_shift;
-  return !std::memcmp(memory().TranslatePhysical<const uint8_t*>(start), copy_ + start, size_t(1) << page_shift);
+  return !std::memcmp(internal::PhysicalPointer(start), copy_ + start, size_t(1) << page_shift);
 }
 
 bool GuestMemory::CommitCopy(uint32_t page) {
-  const uint32_t block = (page << page_size_log2()) / kCopyCommitSize;
+  const uint32_t block = (page << GetPageSizeLog2()) / kCopyCommitSize;
   if (copy_committed_[block]) return true;
   if (!VirtualAlloc(copy_ + size_t(block) * kCopyCommitSize, kCopyCommitSize, MEM_COMMIT, PAGE_READWRITE)) {
     REXLOG_WARN("[native_x_renderer] could not commit memory for the unwatched pages' copy: they are compared by hash "
@@ -342,7 +331,7 @@ bool GuestMemory::CommitCopy(uint32_t page) {
 }
 
 void GuestMemory::UploadUnwatched(uint32_t page_first, uint32_t page_count) {
-  const uint32_t page_shift = page_size_log2();
+  const uint32_t page_shift = GetPageSizeLog2();
   const uint32_t start = page_first << page_shift, length = page_count << page_shift;
   // The checks copied the pages (D150): the copy is what the mirror receives.
   CopyToMirror(start, length, copy_ + start);
@@ -365,7 +354,8 @@ bool GuestMemory::KeepUnwatched(uint32_t page) {
     if (writes.watching == Watching::kUnwatched) {
       // The game's writes while it was unwatched told no watch: told now, for a texture there.
       Watch(page);
-      MemoryInvalidationCallback(page << page_size_log2(), UINT32_C(1) << page_size_log2(), true);
+      const auto lock = AcquireLock();
+      OnPhysicalWrite({page << GetPageSizeLog2(), UINT32_C(1) << GetPageSizeLog2()}, true);
     }
     if (texture_requests_ > 0) {
       writes.watching = Watching::kAlways;
@@ -401,7 +391,7 @@ void GuestMemory::MakeValid(uint32_t page_first, uint32_t page_count, bool alway
   // hold what guest memory does: the game rewrites single pages of a few small textures every frame, and their
   // widened invalidations made hundreds of texture pages around them be protected again and hashed every frame
   // (D97). The flag has no other use in the SDK.
-  MakeRangeValid(page_first << page_size_log2(), page_count << page_size_log2(), always_watched);
+  MarkRangeValid(page_first << GetPageSizeLog2(), page_count << GetPageSizeLog2(), always_watched);
   ++protections_;
   protected_pages_ += page_count;
 }
@@ -417,7 +407,7 @@ void GuestMemory::Watch(uint32_t page) {
 
 void GuestMemory::ResolveWritten(uint32_t start, uint32_t length) {
   if (length && start < kBufferSize) {
-    const uint32_t page_shift = page_size_log2();
+    const uint32_t page_shift = GetPageSizeLog2();
     uint32_t last = std::min(start + (length - 1), kBufferSize - 1);
     for (uint32_t page = start >> page_shift; page <= last >> page_shift; ++page) {
       Watch(page);
@@ -425,12 +415,12 @@ void GuestMemory::ResolveWritten(uint32_t start, uint32_t length) {
       page_writes_[page].always_for |= kAlwaysForResolve;
     }
   }
-  MakeRangeValid(start, length, true);
+  MarkRangeValid(start, length, true);
 }
 
 void GuestMemory::ResolveReleased(uint32_t start, uint32_t length) {
   if (!length || start >= kBufferSize) return;
-  const uint32_t page_shift = page_size_log2();
+  const uint32_t page_shift = GetPageSizeLog2();
   uint32_t last = std::min(start + (length - 1), kBufferSize - 1);
   for (uint32_t page = start >> page_shift; page <= last >> page_shift; ++page) {
     PageWrites& writes = page_writes_[page];
@@ -446,7 +436,7 @@ void GuestMemory::ResolveReleased(uint32_t start, uint32_t length) {
 
 void GuestMemory::EndFrame() {
   ++frame_;
-  unwatch_ = REXCVAR_GET(native_x_renderer_unwatch_rewritten);
+  unwatch_ = GetSettings().unwatch_rewritten.Get();
   // D97's frame counts are 60 FPS's (D109): at 160 FPS GH5 rewrites most of its ring buffer's pages every 17 to 32
   // frames, which at 16 were never left unwatched. The frame's time, smoothed over about 64 frames, scales them (from
   // 1 to 16.7 times, 60 to 1000 FPS; D180: up to 4 when the frame rate stopped at 240).
@@ -459,12 +449,12 @@ void GuestMemory::EndFrame() {
   const double scale = std::clamp(1000.0 / 60.0 / frame_ms_, 1.0, 1000.0 / 60.0);
   written_again_within_ = uint32_t(std::lround(kWrittenAgainWithin * scale));
   watch_again_after_ = uint32_t(std::lround(kWatchAgainAfter * scale));
-  compare_unwatched_ = copy_ && REXCVAR_GET(native_x_renderer_compare_unwatched);
+  compare_unwatched_ = copy_ && GetSettings().compare_unwatched.Get();
 }
 
 bool GuestMemory::WriteIfChanged(uint32_t address, const uint8_t* data, uint32_t size) {
   if (!size || address >= kBufferSize || size > kBufferSize - address) return false;
-  if (!std::memcmp(memory().TranslatePhysical(address), data, size)) return false;
+  if (!std::memcmp(internal::PhysicalPointer(address), data, size)) return false;
   CopyToMirror(address, size, data);
   uploaded_bytes_ += size;
   ++copies_;
@@ -472,24 +462,27 @@ bool GuestMemory::WriteIfChanged(uint32_t address, const uint8_t* data, uint32_t
   in_read_state_ = false;
   // The mirror holds the old data there now: the next request copies the pages from guest memory again, hashes
   // or not.
-  const uint32_t page_shift = page_size_log2();
+  const uint32_t page_shift = GetPageSizeLog2();
   for (uint32_t page = address >> page_shift; page <= (address + size - 1) >> page_shift; ++page) {
     page_hashes_[page] = 0;
     copy_valid_[page] = false;
     checked_window_[page] = 0;
   }
-  MemoryInvalidationCallback(address, size, true);
+  {
+    const auto lock = AcquireLock();
+    OnPhysicalWrite({address, size}, true);
+  }
   return true;
 }
 
 void GuestMemory::Upload(uint32_t page_first, uint32_t page_count) {
   // The recorded hashes must be of the bytes the mirror receives, and the CPU may write the pages at any
   // time: copy them once, then hash and upload that copy.
-  const uint32_t page_shift = page_size_log2();
+  const uint32_t page_shift = GetPageSizeLog2();
   const uint32_t page_size = UINT32_C(1) << page_shift;
   uint32_t start = page_first << page_shift, length = page_count << page_shift;
   snapshot_.resize(length);
-  std::memcpy(snapshot_.data(), memory().TranslatePhysical(start), length);
+  std::memcpy(snapshot_.data(), internal::PhysicalPointer(start), length);
   for (uint32_t i = 0; i < page_count; ++i) {
     page_hashes_[page_first + i] = XXH3_64bits(snapshot_.data() + (size_t(i) << page_shift), page_size);
     copy_valid_[page_first + i] = false;  // the unwatched pages' copy no longer holds what the mirror does (D110)
@@ -509,7 +502,7 @@ void GuestMemory::CopyToMirror(uint32_t start, uint32_t length, const void* data
   // buffer's state is DiligentCore's when the copy is recorded: decided in the operation, as the batches.
   if (!queue_.immediate()) data = queue_.Copy(data, length);
   queue_.Push([this, start, length, data](IDeviceContext* context) {
-    const uint32_t page_shift = page_size_log2();
+    const uint32_t page_shift = GetPageSizeLog2();
     const uint32_t page_first = start >> page_shift, page_last = (start + length - 1) >> page_shift;
     RESOURCE_STATE_TRANSITION_MODE mode = RESOURCE_STATE_TRANSITION_MODE_NONE;
     if (buffer_->GetState() != RESOURCE_STATE_COPY_DEST) {

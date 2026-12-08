@@ -41,7 +41,7 @@ struct BlitOptions {
   // With float_7e3: false keeps the alpha at the host's precision, only clamped to 0 to 1 (D137).
   bool float_7e3_alpha_bits = true;
   // kColorScaled, kColorBox, kColorGamma: a guest texture swizzle (3 bits per component,
-  // xenos::XE_GPU_TEXTURE_SWIZZLE_*), the default being RGBA.
+  // xenos::REXGPU_SWIZZLE_*), the default being RGBA.
   uint32_t swizzle = 0 | 1 << 3 | 2 << 6 | 3 << 9;
   // kColorGamma: the ramp texture (gamma.h), and which of its ramps to apply.
   Diligent::ITextureView* ramp = nullptr;

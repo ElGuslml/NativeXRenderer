@@ -1,0 +1,68 @@
+name: Bug report
+description: Something NativeXRenderer draws wrong, a crash, a hang, or a performance problem.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for the report. The details below decide whether the problem can be found; see [CONTRIBUTING.md](https://github.com/ElGuslml/NativeXRenderer/blob/main/CONTRIBUTING.md#reporting-a-problem).
+  - type: input
+    id: version
+    attributes:
+      label: NativeXRenderer version
+      description: The startup log's line, for example `NativeXRenderer 0.12.0 (v0.12.0-3-g1a2b3c4)`. If you build from a copy with your own changes, say so.
+    validations:
+      required: true
+  - type: input
+    id: game
+    attributes:
+      label: Game and project
+      description: The game, the project that recompiles it (a link if it is public), and the game's XDK version if you know it.
+    validations:
+      required: true
+  - type: dropdown
+    id: line
+    attributes:
+      label: Line
+      options:
+        - 0.12 (main, ReXGlue SDK 0.13)
+        - 0.11 (0.11.x, the SDK's recomp branch)
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: GPU, driver and OS
+      placeholder: RTX 4070 Ti, NVIDIA 591.44, Windows 11 24H2
+    validations:
+      required: true
+  - type: textarea
+    id: settings
+    attributes:
+      label: Settings changed from the game's defaults
+      description: Resolution, window or fullscreen, render scale, antialiasing, upscaler, ambient occlusion, frame rate.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens, and what you expected
+      description: Where in the game, and how to get there. Screenshots or a short video help.
+    validations:
+      required: true
+  - type: dropdown
+    id: xenos
+    attributes:
+      label: Does the SDK's Xenos path show the same problem?
+      description: The same spot with NativeXRenderer off. If it does, the problem is not NativeXRenderer's.
+      options:
+        - "No: only with NativeXRenderer"
+        - "Yes: the Xenos path too"
+        - Not tried
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: Attach the game's log file of that run (drag it here). Paste only a short excerpt as text.
+    validations:
+      required: true

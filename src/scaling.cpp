@@ -4,7 +4,7 @@
 
 #include "glsl.h"
 
-#include <rex/logging.h>
+#include <rex/logging/log_category.h>
 
 #include <algorithm>
 #include <cmath>
@@ -291,9 +291,9 @@ bool Scaling::Initialize(IRenderDevice* device, Filter filter, float sharpness, 
   }
   std::string sharpening = filter_ == Filter::kFsr
                                ? (rcas_stops_ < 0.0f ? std::string("without RCAS")
-                                                     : fmt::format("RCAS at {:.2f} stops", rcas_stops_))
-                           : filter_ == Filter::kNis ? fmt::format("sharpness {:.2f}", nis_sharpness_)
-                                                     : fmt::format("AMD CAS at {:.2f}", cas_sharpness_);
+                                                     : std::format("RCAS at {:.2f} stops", rcas_stops_))
+                           : filter_ == Filter::kNis ? std::format("sharpness {:.2f}", nis_sharpness_)
+                                                     : std::format("AMD CAS at {:.2f}", cas_sharpness_);
   REXLOG_INFO("[native_x_renderer] scaling {}: {}, {}", purpose_, FilterName(filter_), sharpening);
   return true;
 }
@@ -304,7 +304,7 @@ IShader* Scaling::Shader(Pass pass) {
   std::string name = std::string("NativeXRenderer ") + PassName(uint8_t(pass));
   if (pass == Pass::kNisScaler || pass == Pass::kNisSharpen) {
     bool scaler = pass == Pass::kNisScaler;
-    std::string source = fmt::format(
+    std::string source = std::format(
         "#version 450\n#define NIS_GLSL 1\n#define NIS_SCALER {}\n#define NIS_USE_HALF_PRECISION 0\n"
         "#define NIS_BLOCK_WIDTH {}\n#define NIS_BLOCK_HEIGHT {}\n#define NIS_THREAD_GROUP_SIZE {}\n",
         scaler ? 1 : 0, nis_block_width_, nis_block_height_[scaler ? 0 : 1], nis_threads_);
@@ -524,7 +524,7 @@ bool Scaling::Apply(IDeviceContext* context, Blitter& blit, ITextureView* source
         size = steps[i];
       }
       if (image) DrawPass(context, Pass::kRcas, image, size, target, to, rcas_stops_);
-      passes = fmt::format("{} EASU pass{}{}", steps.size(), steps.size() == 1 ? "" : "es",
+      passes = std::format("{} EASU pass{}{}", steps.size(), steps.size() == 1 ? "" : "es",
                            rcas_stops_ < 0.0f ? "" : ", RCAS");
       break;
     }
@@ -543,7 +543,7 @@ bool Scaling::Apply(IDeviceContext* context, Blitter& blit, ITextureView* source
       }
       blit.Copy(context, image, Blitter::Source::kColor, {0, 0, size.width, size.height}, target, to);
       passes = same ? std::string("NVSharpen")
-                    : fmt::format("{} NVScaler pass{}", steps.size(), steps.size() == 1 ? "" : "es");
+                    : std::format("{} NVScaler pass{}", steps.size(), steps.size() == 1 ? "" : "es");
       break;
     }
     default: {

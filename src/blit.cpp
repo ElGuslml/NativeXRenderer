@@ -6,7 +6,7 @@
 
 #include "GraphicsAccessories.hpp"
 
-#include <rex/logging.h>
+#include <rex/logging/log_category.h>
 
 #include <cmath>
 #include <cstring>
