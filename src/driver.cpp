@@ -145,6 +145,8 @@ class NativeCommandProcessor final : public gpu::CommandProcessor, public GpuHoo
   bool IssueDraw(xenos::PrimitiveType, u32, IndexBuffer*, bool) override {
     if (GpuDrawObserver observer = draw_observer_.load(std::memory_order_acquire)) [[unlikely]] {
       GpuDrawInfo info{};
+      // Where the game wrote the draw (D200): the observer matches each executed draw with its D3D call by it.
+      info.packet_address = packet_address();
       info.registers = register_file_->values;
       info.register_count = u32(xenos::RegisterFile::kRegisterCount);
       info.bin_mask = ~uint64_t(0);

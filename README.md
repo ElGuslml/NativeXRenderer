@@ -94,9 +94,10 @@ This repository contains no game-specific code or addresses.
 **To run:** Windows (x64) and a GPU with a Vulkan driver. DLAA and DLSS need an NVIDIA RTX GPU.
 
 **To build:**
-- the ReXGlue SDK v0.13.1 with ElGuslml/rexglue-sdk's [`feat/sdk-0.13`](https://github.com/ElGuslml/rexglue-sdk/tree/feat/sdk-0.13)
-  changes, which reach into the SDK's private GPU code (`RequestRanges` without the lock, `SkipNextIndexRequest`, the
-  translator's dynamic resolution scale, the texture cache's resolve hook);
+- the ReXGlue SDK 0.13 as ElGuslml/rexglue-sdk's [`main`](https://github.com/ElGuslml/rexglue-sdk) has it: upstream's
+  0.13 with the changes that reach into the SDK's private GPU code (`RequestRanges` without the lock,
+  `SkipNextIndexRequest`, the translator's dynamic resolution scale, the texture cache's resolve hook, the executed
+  packet's address);
 - the SDK's toolchain: LLVM/Clang, Ninja and CMake;
 - a Windows SDK of 10.0.26100 or later, for DLSS;
 - network access when configuring: NVIDIA's DLSS runtime and AMD's FidelityFX runtime are downloaded and checked

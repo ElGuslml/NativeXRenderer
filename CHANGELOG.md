@@ -19,13 +19,19 @@ same numbers to other decisions.
 
 | Line | Branch | The ReXGlue SDK it builds with |
 |---|---|---|
-| 0.12 | `main` | v0.13.1 with ElGuslml/rexglue-sdk's [`feat/sdk-0.13`](https://github.com/ElGuslml/rexglue-sdk/tree/feat/sdk-0.13) changes (D195) |
+| 0.12 | `main` | ElGuslml/rexglue-sdk's [`main`](https://github.com/ElGuslml/rexglue-sdk) (`feat/sdk-0.13` until 2026-12-08): upstream's 0.13 with the fork's changes (D195); 0.12.1 and later need its change 143 (D200) |
 | 0.11 | `0.11.x` | ElGuslml/rexglue-sdk's [`recomp`](https://github.com/ElGuslml/rexglue-sdk/tree/recomp) branch: upstream's nightly of 2026-10-02 with the shared fixes and changes 26-33 (D89) |
 
 New work goes to `main`. A fix also goes to `0.11.x`, as a `PATCH` release there, while games that need it are still on
 that line.
 
 ## Unreleased
+
+### Fixed
+
+- The observer on the ReXGlue SDK 0.13 compares the draws again: the driver gives each executed draw the address of its
+  packet, which the observer matches with the D3D call that wrote it (D200). Without it the observer said "0 of 0 draw
+  calls" while the game drew. Needs the SDK fork's change 143 (`CommandProcessor::packet_address()`).
 
 ### Documentation
 

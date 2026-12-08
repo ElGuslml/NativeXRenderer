@@ -13,7 +13,7 @@ Refine each step with what they teach, and keep the time each step took, so the 
 - [ ] The game's `thirdparty/rexglue-sdk` submodule is the SDK that line builds with. For 0.11, the `recomp` branch
       of ElGuslml/rexglue-sdk (D89): the shared fixes and NativeXRenderer's changes to the SDK, one commit each (its
       `RECOMP.md`). Change 33 counts the game's swaps, for showing frames with them (D86, an option); change 31
-      lets the renderer run on a thread of its own (D71). For 0.12, its `feat/sdk-0.13` branch (D195).
+      lets the renderer run on a thread of its own (D71). For 0.12, its `main` branch (D195; `feat/sdk-0.13` until 2026-12-08).
 - [ ] Note the XDK version (recomp-tools' `node tools/xex/xdkver.mjs assets/default.xex`; a game set up with its
       `New-RecompProject.ps1` has it in its `CLAUDE.md`). If a game with the same version is already mapped, its
       profile is the starting point.

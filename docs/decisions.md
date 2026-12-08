@@ -7092,3 +7092,23 @@ corrected in `native_x_renderer.h` and `hooks.h`. The README's Contributing sect
 
 **Revisit if:** a game ships an internal switch or a diagnostic in its configuration for a reason (move it to a public
 group); the interface is declared stable (1.0).
+
+## D200 — The observer on SDK 0.13: each executed draw's packet address (2026-12-08, Gustavo)
+
+**Decision:** the driver's `IssueDraw` gives the observer the guest physical address of the draw's type-3 packet
+(`GpuDrawInfo::packet_address`), from the SDK fork's new `CommandProcessor::packet_address()` (its change 143).
+
+**Why:** the observer matches each draw the command processor executes with the D3D call that wrote it, by the packet's
+address within the ring (`OnGpuDraw`: the window of addresses each call wrote, the indirect buffers apart). On the old
+SDK the draw observer of the recomp branch (its change 26) passed that address. D195's driver filled the rest of
+`GpuDrawInfo` but not the address: it stayed 0, below the ring, and every draw was taken for another buffer's and not
+counted. The observer then said "GPU draw packets of the verified frames 0 ... 0 of 0 draw calls fully match" while the
+game drew, and recomp-tools' Test-Games counted that as a match (The Beatles: Rock Band's first screen, 4 draws: "OK
+0/0"). The other games are about to move to SDK 0.13, and the observer is how each one's draws are checked.
+
+**How:** the SDK keeps the address of the buffer whose packets run (the primary ring, or an indirect buffer, restored
+after it) and computes each type-3 header's from the reader's offset. Checked in The Beatles: Rock Band: 4 of 4 at the
+first screen, 34 of 34 at the title (100 %, as on the old branch, 2026-11-28). Test-Games now fails a run whose observer
+compared no draw while the game made draw calls.
+
+**Revisit if:** the SDK exposes the executed packet's address another way.
