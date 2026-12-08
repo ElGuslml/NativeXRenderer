@@ -1,0 +1,98 @@
+# Changelog
+
+NativeXRenderer's releases, newest first.
+
+A version is `MAJOR.MINOR.PATCH` ([`include/native_x_renderer/version.h`](include/native_x_renderer/version.h)):
+
+- **`MAJOR.MINOR` is the interface a game uses.** That interface is the headers in
+  [`include/native_x_renderer/`](include/native_x_renderer/) (the hooks, the calls, the profile, the setup calls) and the
+  `native_x_renderer.*` settings. `MINOR` goes up whenever that interface changes. `MAJOR` stays 0 until the interface is
+  declared stable.
+- **`PATCH` goes up for a release that a game takes without changing its side.**
+
+Each release is a git tag `vX.Y.Z`. The game's log names the version and the commit at the start, for example
+`NativeXRenderer 0.12.0 (v0.12.0-3-g1a2b3c4)`. When you report a problem, quote that line. The decision numbers (`Dn`,
+[`docs/decisions.md`](docs/decisions.md)) are this repository's own: a copy of it inside another project may give the
+same numbers to other decisions.
+
+## Lines
+
+| Line | Branch | The ReXGlue SDK it builds with |
+|---|---|---|
+| 0.12 | `main` | v0.13.1 with ElGuslml/rexglue-sdk's [`feat/sdk-0.13`](https://github.com/ElGuslml/rexglue-sdk/tree/feat/sdk-0.13) changes (D195) |
+| 0.11 | `0.11.x` | ElGuslml/rexglue-sdk's [`recomp`](https://github.com/ElGuslml/rexglue-sdk/tree/recomp) branch: upstream's nightly of 2026-10-02 with the shared fixes and changes 26-33 (D89) |
+
+New work goes to `main`. A fix also goes to `0.11.x`, as a `PATCH` release there, while games that need it are still on
+that line.
+
+## 0.12.0 (2026-12-08)
+
+The line for the ReXGlue SDK 0.13. Decisions D195 to D198 on top of 0.11.0.
+
+### Changed: the game's side must change
+
+- **NativeXRenderer is a Xenos graphics driver of its own,** `gpu.driver = native`, served by a module of the game's
+  executable (D195). SDK 0.13 removed the hooks into its GPU plugin that 0.11 used.
+  - `Initialize(profile, graphics, window, cache_root)` is gone. The game now calls:
+    - `RegisterSettings(registry)` in `OnConfigure`;
+    - `SetProfile(profile)` before the graphics driver starts;
+    - `RegisterModules(modules)` in `OnRegisterModules`.
+  - The game sets `gpu.driver = native` when `Requested()` is true.
+  - The tool modes (`ToolModeRequested`, `RunToolMode`) run from the app's `GetRequirements` and `OnInit`.
+  - The Beatles: Rock Band's `src/tbrb_app.h` is the example, and [`docs/integrating-a-game.md`](docs/integrating-a-game.md)
+    has the steps.
+- **There is no fallback to the Xenos path at run time.** If the renderer cannot start, the title does not launch, and
+  the launcher offers the Xenos path.
+- **The settings are `native_x_renderer.*` settings of one owner.** Their old flat names (`native_x_renderer_*`) are
+  still read as aliases. `native_x_renderer.enabled` is the old `native_x_renderer`.
+- `hooks.h` includes the SDK 0.13 header `<rex/ppc/hook.h>`.
+
+### Fixed
+
+- Closing the game no longer hangs: the driver's `DetachTitle` stops the renderer's thread and destroys the draw path
+  before the SDK unloads the title (D196).
+
+### Added
+
+- `native_x_renderer.nvidia_present_method` (`native`, `dxgi`, `auto`; empty leaves the driver alone) writes NVIDIA's
+  "Vulkan/OpenGL present method" into the driver's profile for the game's executable (D197). With the driver's `auto`,
+  overlays show D3D12 until the first Alt+Tab and Vulkan after it.
+- The version: `version.h`, `kVersionPatch`, `kVersionString`, `NATIVE_X_RENDERER_VERSION` in CMake, and the commit in
+  the startup log's line (D198).
+
+## 0.11.0 (2026-12-08)
+
+The first tagged release, on the `0.11.x` branch: decisions D1 to D194. It builds with ElGuslml/rexglue-sdk's `recomp`
+branch. The games call `Initialize(profile, graphics, window, cache_root)`, and the Xenos path stays as the fallback if
+the renderer cannot start.
+
+What it does:
+
+- **Drawing.** It draws the game's XDK Direct3D calls on DiligentCore (Vulkan), at any resolution and aspect ratio, with:
+  - the game's textures, occlusion queries and display gamma;
+  - a persistent pipeline cache, and a pipeline list compiled before the game starts (D129).
+- **Image quality.** SMAA, FXAA, NVIDIA DLAA and DLSS, AMD FSR 3.1, AMD FSR 1 and NVIDIA Image Scaling.
+- **Ambient occlusion.** Its own, XeGTAO.
+- **Tools.** The trace and the observer, for mapping a new game's D3D layer.
+- **The last decisions before the tag:**
+  - the pipeline list's shader scan looks at every byte (D189);
+  - a lost Vulkan device logs the driver's fault (D190);
+  - no ambient occlusion on a view whose depth only blended draws wrote (D191);
+  - occlusion queries answered per use, with each query's end submitting the frame's commands so far (D192, D193);
+  - a query's count is not rounded to 0 at the game's resolution (D194).
+
+The interface's versions before the tags (`kVersionMinor`; no releases were made of them):
+
+| Version | Date | What changed for the game |
+|---|---|---|
+| 0.11 | 2026-11-21 | The log measures the PC it runs on (D181) |
+| 0.10 | 2026-11-11 | The view's jitter for the draws after the upscale point that test its depth (D161) |
+| 0.9 | 2026-11-10 | A view over two frames: DLSS and FSR 3.1 run once a pair (D159) |
+| 0.8 | 2026-11-10 | DLSS's model, and the history reset at camera cuts (D156-D158) |
+| 0.7 | 2026-11-08 | The pipeline list beside the game, and its tool modes (D129) |
+| 0.6 | 2026-10-16 | Depth resolves, and the scene resolve named by two return addresses (D64, D65) |
+| 0.5 | 2026-10-15 | The profile describes what changes between XDK versions (D59, GRAW) |
+| 0.4 | 2026-10-14 | The launcher's renderer row |
+| 0.3 | 2026-10-13 | The sync-only command processor and the swap chain (Phase 2) |
+| 0.2 | 2026-10-13 | The trace, the observer and the hooks (Phase 1) |
+| 0.1 | 2026-10-13 | The project (Phase 0) |

@@ -98,17 +98,31 @@ any rendering. See [`docs/architecture.md`](docs/architecture.md#bring-up-tools-
 
 This repository contains no game-specific code or addresses, so that every game can share it.
 
+## Versions
+
+NativeXRenderer is released as tagged versions; [`CHANGELOG.md`](CHANGELOG.md) has each one and what a game must
+change for it. The version is `MAJOR.MINOR.PATCH`: `MINOR` goes up when the interface a game uses changes, `PATCH`
+for a release a game takes as it is. Pin a tag (or a commit of its line), and quote the startup log's line
+(`NativeXRenderer 0.12.0 (v0.12.0-...)`) when reporting a problem.
+
+| Line | Branch | The ReXGlue SDK it builds with |
+|---|---|---|
+| 0.12 | `main` | v0.13.1 with ElGuslml/rexglue-sdk's [`feat/sdk-0.13`](https://github.com/ElGuslml/rexglue-sdk/tree/feat/sdk-0.13) changes (D195) |
+| 0.11 | `0.11.x` | ElGuslml/rexglue-sdk's [`recomp`](https://github.com/ElGuslml/rexglue-sdk/tree/recomp) branch |
+
 ## Using it in a game
 
-- **Add this repository as a submodule**, for example at `native_x_renderer/`, with its own submodules:
-  `git submodule update --init --recursive`. DiligentCore is one of them, in `thirdparty/diligent-core`.
+- **Add this repository as a submodule**, for example at `native_x_renderer/`, at a tagged version, with its own
+  submodules: `git submodule update --init --recursive`. DiligentCore is one of them, in `thirdparty/diligent-core`.
 - **In the game's CMake,** after the ReXGlue SDK: `add_subdirectory(native_x_renderer)`, link the
   `native_x_renderer` target, and call `native_x_renderer_copy_runtime(<game target>)`, which copies the
   DLLs the renderer needs next to the executable.
-- **Use the SDK's [`recomp`](https://github.com/ElGuslml/rexglue-sdk/tree/recomp) branch** of ElGuslml/rexglue-sdk as the game's
-  `thirdparty/rexglue-sdk` submodule: the official SDK's nightly of 2026-10-02 (after v0.10.0, D90) with the shared
-  fixes and the changes this library needs (changes 26-33 in its `RECOMP.md`), one commit each. They were patches
-  in `sdk_patches/` until D89.
+- **Use the SDK its line builds with** as the game's `thirdparty/rexglue-sdk` submodule (the table above):
+  - 0.12: ElGuslml/rexglue-sdk's `feat/sdk-0.13`, the SDK's v0.13.1 with the shared fixes and the changes this
+    library needs inside the SDK's private GPU code (D195);
+  - 0.11: ElGuslml/rexglue-sdk's `recomp` branch, the official SDK's nightly of 2026-10-02 (after v0.10.0, D90) with the
+    shared fixes and the changes this library needs (changes 26-33 in its `RECOMP.md`), one commit each. They were
+    patches in `sdk_patches/` until D89.
   Its DiligentCore patches ([`diligent_patches/`](diligent_patches/)) are applied by this repository's CMake.
 - **The rest is per game:** the hook file, the profile, the launcher row. See
   [`docs/integrating-a-game.md`](docs/integrating-a-game.md).
@@ -124,6 +138,7 @@ and the one that ends it, and DLSS and FSR 3.1 run once a pair (D159).
 
 | Document | Contents |
 |---|---|
+| [`CHANGELOG.md`](CHANGELOG.md) | The releases, and what a game changes for each. |
 | [`docs/plan.md`](docs/plan.md) | Work plan: phases, tasks with checkboxes, exit criteria, the baseline to beat, test protocol, risks. |
 | [`docs/architecture.md`](docs/architecture.md) | Design: data flow, components, threading, resolution model, fallback, the hard parts. |
 | [`docs/xdk-d3d-reference.md`](docs/xdk-d3d-reference.md) | What is known about the XDK Direct3D library across games, and how to find its entry points in a new executable. |
@@ -141,7 +156,7 @@ author's local notes.
 
 ## Contributing
 
-- Pull requests target `ghmetal`, the branch the games' submodules follow.
+- Pull requests target `main`. A fix that games on the 0.11 line need is also proposed for `0.11.x`.
 - A pull request writes its decisions as `D-next: <title>` (`D-next-2`, ... for several), in
   [`docs/decisions.md`](docs/decisions.md) and in code comments. The numbers are given at merge, in the order merged.
 - New behavior is off by default (a cvar or a profile field) and changes nothing for a game that does not set it.

@@ -8,10 +8,12 @@ Refine each step with what they teach, and keep the time each step took, so the 
 
 - [ ] The game boots and plays on the Xenos path. NativeXRenderer is the fallback's replacement, not a way to
       make a broken game work, and the Xenos path is the reference every comparison needs.
-- [ ] The game's `thirdparty/rexglue-sdk` submodule is the `recomp` branch of ElGuslml/rexglue-sdk (D89): the
-      shared fixes and NativeXRenderer's changes to the SDK, one commit each (its `RECOMP.md`). Change 33
-      counts the game's swaps, for showing frames with them (D86, an option); change 31 lets the renderer run
-      on a thread of its own (D71).
+- [ ] Choose the line and pin a tagged version (`CHANGELOG.md`, D198): 0.12 (`main`) for the ReXGlue SDK 0.13,
+      0.11 (`0.11.x`) for the SDK's `recomp` branch.
+- [ ] The game's `thirdparty/rexglue-sdk` submodule is the SDK that line builds with. For 0.11, the `recomp` branch
+      of ElGuslml/rexglue-sdk (D89): the shared fixes and NativeXRenderer's changes to the SDK, one commit each (its
+      `RECOMP.md`). Change 33 counts the game's swaps, for showing frames with them (D86, an option); change 31
+      lets the renderer run on a thread of its own (D71). For 0.12, its `feat/sdk-0.13` branch (D195).
 - [ ] Note the XDK version (recomp-tools' `node tools/xex/xdkver.mjs assets/default.xex`; a game set up with its
       `New-RecompProject.ps1` has it in its `CLAUDE.md`). If a game with the same version is already mapped, its
       profile is the starting point.
@@ -64,9 +66,9 @@ Its offset, and the order of the dirty masks, change between XDK versions: read 
       (`KickSegment`): the observer needs it to follow a call's packets into a new segment.
 - [ ] The profile: a `native_x_renderer::Profile` with the `DeviceLayout` offsets (POTCAWE:
       `potcawe::NativeXRendererProfile()`).
-- [ ] `native_x_renderer::Initialize(profile, runtime()->graphics_system())` in the app's `OnPostSetup()`, before
-      the guest starts.
-- [ ] On the ReXGlue SDK 0.13 (the `feat/sdk-0.13` line, D195) NativeXRenderer is the graphics driver `native`
+- [ ] On the 0.11 line: `native_x_renderer::Initialize(profile, runtime()->graphics_system())` in the app's
+      `OnPostSetup()`, before the guest starts.
+- [ ] On the 0.12 line, with the ReXGlue SDK 0.13 (D195), NativeXRenderer is the graphics driver `native`
       instead, served by a module of the game's executable, and `Initialize` is not called. In the `TitleApp`
       subclass (The Beatles: Rock Band's `src/tbrb_app.h` is the example):
       - `OnConfigure`: `native_x_renderer::RegisterSettings(settings)` (the `native_x_renderer.*` settings, the old

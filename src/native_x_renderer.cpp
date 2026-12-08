@@ -11,6 +11,7 @@
 
 #include <atomic>
 #include <memory>
+#include <string>
 #include <string_view>
 
 #include "internal.h"
@@ -74,8 +75,19 @@ GuestContext& Guest() {
 }
 }  // namespace internal
 
+// The commit the library was built from, as `git describe` named it when the build was configured (CMakeLists.txt);
+// empty when the source is not a git checkout (a copy inside another repository).
+#ifndef NATIVE_X_RENDERER_REVISION
+#define NATIVE_X_RENDERER_REVISION ""
+#endif
+
 const char* Describe() {
-  return "NativeXRenderer 0.11 (gpu.driver = native draws with NativeXRenderer; trace and observer)";
+  static const std::string text = [] {
+    const std::string revision = NATIVE_X_RENDERER_REVISION;
+    return std::string("NativeXRenderer ") + kVersionString + (revision.empty() ? "" : " (" + revision + ")") +
+           ": gpu.driver = native draws with NativeXRenderer; trace and observer";
+  }();
+  return text.c_str();
 }
 
 const char* CallName(Call call) {

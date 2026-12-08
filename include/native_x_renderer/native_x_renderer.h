@@ -19,6 +19,8 @@
 
 #include <rex/result.h>
 
+#include <native_x_renderer/version.h>
+
 namespace rex {
 class IModule;
 class ISettingsRegistry;
@@ -26,11 +28,15 @@ class ISettingsRegistry;
 
 namespace native_x_renderer {
 
-// Bumped when the interface the game side uses changes.
-inline constexpr int kVersionMajor = 0;
-inline constexpr int kVersionMinor = 11;
+// The version (version.h, CHANGELOG.md): MAJOR.MINOR the interface the game side uses, bumped when it changes;
+// PATCH a release that needs no change in the game.
+inline constexpr int kVersionMajor = NATIVE_X_RENDERER_VERSION_MAJOR;
+inline constexpr int kVersionMinor = NATIVE_X_RENDERER_VERSION_MINOR;
+inline constexpr int kVersionPatch = NATIVE_X_RENDERER_VERSION_PATCH;
+inline constexpr const char* kVersionString = NATIVE_X_RENDERER_VERSION_STRING;
 
-// One line for the game's startup log: version and what the library does at this stage.
+// One line for the game's startup log: the version, the commit it was built from (git describe, when the source is a
+// git checkout) and what the library does at this stage.
 const char* Describe();
 
 // The D3D entry points a game can report (calls.inc).

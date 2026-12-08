@@ -14,6 +14,7 @@ tasks are done, and add the date and a pointer to the notes that close each one.
 | 5 | Temporal upscaling and frame generation | in progress: DLAA and the DLSS modes in POTCAWE; FSR 3 and frame generation not started |
 | 6 | Second game (GRAW), extraction, third game (Kameo) | closed (2026-10-21): NativeXRenderer is the default renderer of the three games; GRAW's DLAA and Kameo's further levels in "Later" |
 | 7 | More games: the infrastructure to keep several in step, then the next game | in progress: the infrastructure done (the SDK's changes in one branch, D89; recomp-tools: a test of every game, a project template); next, the game |
+| 8 | Other projects: NativeXRenderer as a library others build with | in progress: versions and lines (D198) |
 
 The first plan had five phases with estimates (scaffolding, mapping, the core renderer, POTCAWE's parity, the second
 game); they were split as the work went. The sections below keep each phase's items and dates.
@@ -646,6 +647,25 @@ launchers and the tools were copied from one repository to the next. First the i
 - [x] Rock Band 2 (XDK 7645, Harmonix's engine; RB2Recomp, on the `ghmetal` line, 2026-11-16): mapped from GH
       Metallica's 7978, the observer at 100 % (D166), its tiled composite drawn (D167-D170) and the textures its
       CPU reads written back (D171). The Xenos path stays its default until a full play test.
+
+## Phase 8 — Other projects
+
+Other projects build with NativeXRenderer now (Battlefield 1943 Reborn, with a copy of the library and its own
+changes; SSARecomp-Android, on Android). They need a library they can pin, update and report against without reading
+the decision log (Gustavo, 2026-12-08).
+
+- [x] One line per SDK and tagged versions: `main` (0.12, SDK 0.13) and `0.11.x` (the SDK's `recomp` branch),
+      `CHANGELOG.md`, `version.h`, the version and the commit in the startup log (D198, 2026-12-08).
+- [ ] The public interface written down: what a game may use (the headers in `include/`, the settings, the profile's
+      fields) and what is internal; an interface change raises `MINOR` and says in `CHANGELOG.md` what a game changes.
+- [ ] The SDK without a fork: the changes 0.12 needs inside the SDK's private GPU code (D195) proposed upstream, or
+      upstream asked for a public way to extend a Xenos driver; until then, a table of the SDK each version builds with.
+- [ ] Simpler integration: the XDK layouts already mapped (Kameo 2099, GRAW 2417, POTCAWE 5426, RB2 7645, GH Metallica 7978, GH5 and TBRB 8276, and the others) as presets in the
+      library; a scanner that finds the D3D entry points by signature and writes the hook file and a profile to start
+      from; one CMake call for the game's target; a short quick start for a project without recomp-tools.
+- [ ] Contributions back: `CONTRIBUTING.md`, issue templates (game, XDK, version, GPU, driver, log), and the other
+      projects' fixes proposed here.
+- [ ] CI: the library built on its own against the SDK each line pins.
 
 ## Later
 
