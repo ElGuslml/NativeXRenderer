@@ -7168,3 +7168,24 @@ the volume's 16 slices filled, the floor spots' and the rig's beams drawn as on 
 resolve into a 3D texture through a reduced or shadow source follows the copy's usual scaling.
 
 **Revisit if:** a game reads a 3D resolve on the CPU, or resolves into a 3D texture's other mips.
+
+## D-next-4 — The record thread drained and stopped when the title ends (2026-12-09, Gustavo)
+
+**Decision:** `renderer::DetachTitle`, once the command queue's thread has stopped (`g_queue.Stop()`: nothing is queued
+after it), stops the record thread (`RecordQueue::SetThreaded(false)`: what was queued runs, then the thread is joined)
+and runs any delayed operations (`SetDelay(0)`), before the draw is let go (`g_draw.reset()`). An operation pushed after
+it runs where it is pushed. With the record thread off it changes nothing.
+
+**Why:** Gustavo (2026-12-09), GH Warriors of Rock (the record thread on by default) closed with Alt+F4 inside a song:
+the launcher reported exit code 0xC0000005. The dump: the process's static destructors ran on the main thread, and
+`g_device`'s (`~Device` -> `~RecordQueue` -> `SetThreaded(false)`) waited for the record thread, which was still running
+a queued resolve's `Blitter::Copy` through a texture view already gone: `g_targets`, `g_resolved` and `g_blit` are
+declared after `g_device`, so they are destroyed before it. Nothing stopped the record thread before the exit; the
+renderer's and the command processor's threads had already ended (D196's DetachTitle). A close at a menu, with nothing
+queued, exited cleanly. The process kill the tools use (`Game.ps1 stop`) never runs the destructors, so the runs never
+showed it.
+
+**Results:** GH Warriors of Rock, closed as Alt+F4 does (`CloseMainWindow`) 4.2 s into Ring Of Fire: 0xC0000005 after
+4.2 s before; three closes in a song after it (5, 20 and 40 s in): exit code 0 in 0.5 s each.
+
+**Revisit if:** something pushes record operations after the title ends (it then records on its own thread, at once).

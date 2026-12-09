@@ -2878,6 +2878,14 @@ void DetachTitle() {
   // processor next (the driver's base): its gate's waits return once the thread has stopped, and the thread's poller
   // reads the command processor's swap counts.
   g_queue.Stop();
+  // D-next-4: the record thread (D154) runs what is still queued and stops here, while the targets, the resolved
+  // textures, the blitter and the draw it uses are alive; left to the device's destructor at the process's exit, it ran
+  // after those globals' destructors (declared after g_device, destroyed before it) and crashed in a queued resolve's
+  // copy (GH Warriors of Rock closed with Alt+F4, exit code 0xC0000005). After it, an operation runs where it is pushed.
+  if (g_device) {
+    g_device->queue().SetThreaded(false);
+    g_device->queue().SetDelay(0);
+  }
   g_graphics = nullptr;
   // The guest memory's mirror, the primitive processor and the resolved textures' watch each hold a write listener of
   // the title's context, which the SDK's unload waits for (D196).
