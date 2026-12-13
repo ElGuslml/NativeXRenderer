@@ -267,6 +267,9 @@ class NativeDriver final : public gpu::XenosGraphicsDriverBase, public rex::ui::
     if (!window_) {
       return rex::Err(rex::ErrorCategory::kPlatform, "NativeXRenderer draws into a Windows window only");
     }
+    // The base class's vsync worker asks this window for its monitor (gpu.vblank_follows_display); its own
+    // SetSurface is not called, as it would create the SDK's presenter.
+    window_handle_ = window_;
     return rex::Ok();
   }
 

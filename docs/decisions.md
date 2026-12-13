@@ -7189,3 +7189,20 @@ showed it.
 4.2 s before; three closes in a song after it (5, 20 and 40 s in): exit code 0 in 0.5 s each.
 
 **Revisit if:** something pushes record operations after the title ends (it then records on its own thread, at once).
+
+## D-next-5 — The window given to the base class for the display's vertical blank (2026-12-13, Gustavo)
+
+**Symptom:** a player's stutters, at regular intervals, on a fixed refresh 120 Hz display with V-Sync (a test build on
+SDK 0.13; none with the builds before). The log said `vblank_follows_display: the timer at 120 Hz, the display 0 Hz`.
+
+**Cause:** on SDK 0.13 the vsync worker (`XenosGraphicsDriverBase`) asks `window_handle_` for its monitor, which only
+the base class's `SetSurface` sets. `NativeDriver` overrides it (the base would create the SDK's presenter) and kept the
+window to itself, so the game's vertical blank stayed on the timer, a hair off the display's rate: the frames drift
+across the display's blank, and D172 leaves a few unshown at each pass.
+
+**Decision:** `NativeDriver::SetSurface` sets `window_handle_`.
+
+**Results:** GH Warriors of Rock on a 160 Hz display: `following the display's vertical blank`; two boots of 45 s with
+6.26 ms frames, nothing waited for the GPU and no frame unshown after the loading. One earlier boot, the first after
+the build, waited for the GPU in every window (57 frames unshown); not seen again, its cause not known. The player's
+display not tried yet.
