@@ -228,6 +228,9 @@ target_link_libraries(native_x_renderer PRIVATE
     Diligent-Common
     xxHash::xxhash
 )
+# The SuperResolution interfaces are included even without DLSS (src/upscaler.cpp).
+target_include_directories(native_x_renderer PRIVATE
+    "${NATIVE_X_RENDERER_DILIGENT_DIR}/Graphics/SuperResolution/interface")
 if(TARGET Diligent-SuperResolution-static AND DILIGENT_DLSS_SUPPORTED)
   target_link_libraries(native_x_renderer PRIVATE Diligent-SuperResolution-static)
   target_compile_definitions(native_x_renderer PRIVATE NATIVE_X_RENDERER_DLSS=1)
