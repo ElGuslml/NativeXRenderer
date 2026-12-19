@@ -42,6 +42,11 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <dlfcn.h>
+
+#include <SDL3/SDL_video.h>
+#include <rex/platform/native_window.h>
 #endif
 
 
@@ -52,6 +57,38 @@
 namespace native_x_renderer {
 
 using namespace Diligent;
+
+namespace {
+// The Vulkan loader's own functions, for the questions asked before (or beside) DiligentCore's device: vulkan-1.dll on
+// Windows, libvulkan.so.1 on Linux. OpenVulkanLoader loads it; LoadedVulkanLoader only finds it once DiligentCore (volk)
+// has loaded it.
+void* OpenVulkanLoader() {
+#ifdef _WIN32
+  return LoadLibraryW(L"vulkan-1.dll");
+#else
+  void* loader = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
+  return loader ? loader : dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
+#endif
+}
+
+void* LoadedVulkanLoader() {
+#ifdef _WIN32
+  return GetModuleHandleW(L"vulkan-1.dll");
+#else
+  void* loader = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_NOLOAD);
+  return loader ? loader : dlopen("libvulkan.so", RTLD_NOW | RTLD_NOLOAD);
+#endif
+}
+
+void* VulkanProc(void* loader, const char* name) {
+#ifdef _WIN32
+  return reinterpret_cast<void*>(GetProcAddress(static_cast<HMODULE>(loader), name));
+#else
+  return dlsym(loader, name);
+#endif
+}
+}  // namespace
+
 
 namespace {
 
@@ -82,13 +119,12 @@ namespace {
 // `nvidia_only`; asked through the Vulkan loader before DiligentCore creates its device (an extension it does not have
 // would fail the device). `reason` says why not.
 bool PipelineLibrarySupported(bool nvidia_only, uint32_t chosen_vendor, uint32_t chosen_device, std::string& reason) {
-#ifdef _WIN32
-  HMODULE loader = LoadLibraryW(L"vulkan-1.dll");
+  void* loader = OpenVulkanLoader();
   if (!loader) {
     reason = "no Vulkan loader";
     return false;
   }
-  auto get = [&](const char* name) { return reinterpret_cast<void*>(GetProcAddress(loader, name)); };
+  auto get = [&](const char* name) { return reinterpret_cast<void*>(VulkanProc(loader, name)); };
   auto create_instance = reinterpret_cast<PFN_vkCreateInstance>(get("vkCreateInstance"));
   auto destroy_instance = reinterpret_cast<PFN_vkDestroyInstance>(get("vkDestroyInstance"));
   auto enumerate_devices = reinterpret_cast<PFN_vkEnumeratePhysicalDevices>(get("vkEnumeratePhysicalDevices"));
@@ -157,20 +193,14 @@ bool PipelineLibrarySupported(bool nvidia_only, uint32_t chosen_vendor, uint32_t
   }
   destroy_instance(instance, nullptr);
   return supported;
-#else
-  (void)nvidia_only;
-  reason = "not on this system";
-  return false;
-#endif
 }
 
 // D190: whether the GPU Vulkan picks reports what happened when its device is lost (VK_EXT_device_fault with its
 // deviceFault feature), asked through the loader as PipelineLibrarySupported does.
 bool DeviceFaultSupported(uint32_t chosen_vendor, uint32_t chosen_device) {
-#ifdef _WIN32
-  HMODULE loader = LoadLibraryW(L"vulkan-1.dll");
+  void* loader = OpenVulkanLoader();
   if (!loader) return false;
-  auto get = [&](const char* name) { return reinterpret_cast<void*>(GetProcAddress(loader, name)); };
+  auto get = [&](const char* name) { return reinterpret_cast<void*>(VulkanProc(loader, name)); };
   auto create_instance = reinterpret_cast<PFN_vkCreateInstance>(get("vkCreateInstance"));
   auto destroy_instance = reinterpret_cast<PFN_vkDestroyInstance>(get("vkDestroyInstance"));
   auto enumerate_devices = reinterpret_cast<PFN_vkEnumeratePhysicalDevices>(get("vkEnumeratePhysicalDevices"));
@@ -214,11 +244,6 @@ bool DeviceFaultSupported(uint32_t chosen_vendor, uint32_t chosen_device) {
   }
   destroy_instance(instance, nullptr);
   return supported;
-#else
-  (void)chosen_vendor;
-  (void)chosen_device;
-  return false;
-#endif
 }
 
 // D181: the machine, for a player's log to answer what it ran on: the processor and memory (machine.h), the GPU's
@@ -227,19 +252,18 @@ bool DeviceFaultSupported(uint32_t chosen_vendor, uint32_t chosen_device) {
 // SNORM render targets).
 void LogMachine(VkPhysicalDevice physical) {
   REXLOG_INFO("[native_x_renderer] machine (D181): {}", machine::Describe());
-#ifdef _WIN32
-  HMODULE loader = GetModuleHandleW(L"vulkan-1.dll");
+  void* loader = LoadedVulkanLoader();
   if (!loader || !physical) return;
   auto get_properties =
-      reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(GetProcAddress(loader, "vkGetPhysicalDeviceProperties"));
+      reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(VulkanProc(loader, "vkGetPhysicalDeviceProperties"));
   auto get_properties2 =
-      reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(GetProcAddress(loader, "vkGetPhysicalDeviceProperties2"));
+      reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(VulkanProc(loader, "vkGetPhysicalDeviceProperties2"));
   auto get_memory = reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties>(
-      GetProcAddress(loader, "vkGetPhysicalDeviceMemoryProperties"));
+      VulkanProc(loader, "vkGetPhysicalDeviceMemoryProperties"));
   auto get_features =
-      reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures>(GetProcAddress(loader, "vkGetPhysicalDeviceFeatures"));
+      reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures>(VulkanProc(loader, "vkGetPhysicalDeviceFeatures"));
   auto get_format = reinterpret_cast<PFN_vkGetPhysicalDeviceFormatProperties>(
-      GetProcAddress(loader, "vkGetPhysicalDeviceFormatProperties"));
+      VulkanProc(loader, "vkGetPhysicalDeviceFormatProperties"));
   if (!get_properties || !get_memory || !get_features || !get_format) return;
   VkPhysicalDeviceProperties properties{};
   get_properties(physical, &properties);
@@ -287,9 +311,6 @@ void LogMachine(VkPhysicalDevice physical) {
               limits.maxDescriptorSetUniformBuffersDynamic,
               features.sparseBinding && features.sparseResidencyBuffer ? "yes" : "no",
               target(VK_FORMAT_R16G16_SNORM), target(VK_FORMAT_R16G16B16A16_SNORM));
-#else
-  (void)physical;
-#endif
 }
 
 }  // namespace
@@ -446,11 +467,10 @@ bool Device::Create(void* native_window, bool half_precision, uint32_t compile_t
                 dynamic_rendering_ ? "dynamic rendering"
                 : GetSettings().dynamic_rendering.Get() ? "render passes: the device has no dynamic rendering"
                                                                    : "render passes (native_x_renderer_dynamic_rendering off)");
-#ifdef _WIN32
     // D134: the draws' viewports are kept within it (draw.cpp).
-    HMODULE loader = GetModuleHandleW(L"vulkan-1.dll");
+    void* loader = LoadedVulkanLoader();
     auto get_properties = loader ? reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(
-                                       GetProcAddress(loader, "vkGetPhysicalDeviceProperties"))
+                                       VulkanProc(loader, "vkGetPhysicalDeviceProperties"))
                                  : nullptr;
     if (vk && get_properties) {
       VkPhysicalDeviceProperties properties{};
@@ -462,7 +482,7 @@ bool Device::Create(void* native_window, bool half_precision, uint32_t compile_t
       }
       // D-next-7: AMD's own driver (not Mesa's, under Wine) before Vulkan 1.3.
       auto get_properties2 = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(
-          GetProcAddress(loader, "vkGetPhysicalDeviceProperties2"));
+          VulkanProc(loader, "vkGetPhysicalDeviceProperties2"));
       bool amd_driver = properties.vendorID == 0x1002;
       if (amd_driver && get_properties2 && properties.apiVersion >= VK_API_VERSION_1_2) {
         VkPhysicalDeviceDriverProperties driver{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
@@ -472,7 +492,6 @@ bool Device::Create(void* native_window, bool half_precision, uint32_t compile_t
       }
       unoptimized_kills_ = amd_driver && properties.apiVersion < VK_API_VERSION_1_3;
     }
-#endif
     const std::string unoptimized_kills = GetSettings().unoptimized_kills.Get();
     if (unoptimized_kills != "auto") unoptimized_kills_ = unoptimized_kills == "on";
     if (unoptimized_kills_) {
@@ -497,7 +516,18 @@ bool Device::Create(void* native_window, bool half_precision, uint32_t compile_t
 #ifdef _WIN32
   Win32NativeWindow window{static_cast<HWND>(native_window)};
 #else
-  NativeWindow window{};
+  // Linux: the X11 or Wayland window the driver was given (driver.cpp's SetSurface). DiligentCore makes an Xlib surface
+  // from a Display and a window id, or a Wayland one from a wl_display and a wl_surface.
+  LinuxNativeWindow window{};
+  if (const auto* native = static_cast<const rex::NativeWindow*>(native_window)) {
+    if (native->type == rex::NativeWindow::Type::kWayland) {
+      window.pDisplay = native->display;
+      window.pWaylandSurface = native->window;
+    } else {
+      window.pDisplay = native->display;
+      window.WindowId = static_cast<Uint32>(reinterpret_cast<uintptr_t>(native->window));
+    }
+  }
 #endif
   factory->CreateSwapChainVk(device_, context_, swap_chain_desc, window, &swap_chain_);
   if (!swap_chain_) {
@@ -513,28 +543,22 @@ bool Device::Create(void* native_window, bool half_precision, uint32_t compile_t
 }
 
 bool SampleRateShadingEnabled(IRenderDevice* device) {
-#ifdef _WIN32
   RefCntAutoPtr<IRenderDeviceVk> vk(device, IID_RenderDeviceVk);
-  HMODULE loader = GetModuleHandleW(L"vulkan-1.dll");
+  void* loader = LoadedVulkanLoader();
   auto get_features = loader ? reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures>(
-                                   GetProcAddress(loader, "vkGetPhysicalDeviceFeatures"))
+                                   VulkanProc(loader, "vkGetPhysicalDeviceFeatures"))
                              : nullptr;
   if (!vk || !get_features) return false;
   VkPhysicalDeviceFeatures features{};
   get_features(vk->GetVkPhysicalDevice(), &features);
   return features.sampleRateShading == VK_TRUE;
-#else
-  (void)device;
-  return false;
-#endif
 }
 
 std::string Device::DriverIdentity() const {
-#ifdef _WIN32
   RefCntAutoPtr<IRenderDeviceVk> vk(device_, IID_RenderDeviceVk);
-  HMODULE loader = GetModuleHandleW(L"vulkan-1.dll");
+  void* loader = LoadedVulkanLoader();
   auto get_properties = loader ? reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(
-                                     GetProcAddress(loader, "vkGetPhysicalDeviceProperties"))
+                                     VulkanProc(loader, "vkGetPhysicalDeviceProperties"))
                                : nullptr;
   if (!vk || !get_properties) return {};
   VkPhysicalDeviceProperties properties{};
@@ -548,32 +572,42 @@ std::string Device::DriverIdentity() const {
     identity += text;
   }
   return identity;
-#else
-  return {};
-#endif
 }
 
-bool Device::SizeUnchanged() const {
+namespace {
+// The window's drawable size in pixels: Windows' client rectangle, or on Linux the SDL window's size in pixels (the
+// renderer's window_ points to the driver's rex::NativeWindow there). False when it cannot be read.
+bool WindowPixelSize(void* window, uint32_t& width, uint32_t& height) {
 #ifdef _WIN32
   RECT rect{};
-  if (!GetClientRect(static_cast<HWND>(window_), &rect)) return false;
-  const uint32_t width = uint32_t(rect.right - rect.left), height = uint32_t(rect.bottom - rect.top);
-  const auto& desc = swap_chain_->GetDesc();
-  return width && height && desc.Width == width && desc.Height == height;
+  if (!GetClientRect(static_cast<HWND>(window), &rect)) return false;
+  width = uint32_t(rect.right - rect.left);
+  height = uint32_t(rect.bottom - rect.top);
+  return true;
 #else
+  const auto* native = static_cast<const rex::NativeWindow*>(window);
+  int w = 0, h = 0;
+  if (!native || !native->sdl || !SDL_GetWindowSizeInPixels(static_cast<SDL_Window*>(native->sdl), &w, &h)) {
+    return false;
+  }
+  width = uint32_t(std::max(w, 0));
+  height = uint32_t(std::max(h, 0));
   return true;
 #endif
+}
+}  // namespace
+
+bool Device::SizeUnchanged() const {
+  uint32_t width = 0, height = 0;
+  if (!WindowPixelSize(window_, width, height)) return false;
+  const auto& desc = swap_chain_->GetDesc();
+  return width && height && desc.Width == width && desc.Height == height;
 }
 
 bool Device::UpdateSize() {
   if (queue_) queue_->Flush();
-#ifdef _WIN32
-  RECT rect{};
-  if (!GetClientRect(static_cast<HWND>(window_), &rect)) return false;
-  uint32_t width = uint32_t(rect.right - rect.left), height = uint32_t(rect.bottom - rect.top);
-#else
-  uint32_t width = swap_chain_->GetDesc().Width, height = swap_chain_->GetDesc().Height;
-#endif
+  uint32_t width = 0, height = 0;
+  if (!WindowPixelSize(window_, width, height)) return false;
   if (!width || !height) return false;
   const auto& desc = swap_chain_->GetDesc();
   if (desc.Width != width || desc.Height != height) swap_chain_->Resize(width, height);
@@ -581,16 +615,15 @@ bool Device::UpdateSize() {
 }
 
 void Device::ReportDeviceFault() {
-#ifdef _WIN32
   if (!device_fault_) {
     REXLOG_ERROR("[native_x_renderer] the device was created without VK_EXT_device_fault (the GPU or driver lacks it): "
                  "no report of what was lost (D190)");
     return;
   }
   RefCntAutoPtr<IRenderDeviceVk> vk(device_, IID_RenderDeviceVk);
-  HMODULE loader = GetModuleHandleW(L"vulkan-1.dll");
+  void* loader = LoadedVulkanLoader();
   auto get_device_proc =
-      loader ? reinterpret_cast<PFN_vkGetDeviceProcAddr>(GetProcAddress(loader, "vkGetDeviceProcAddr")) : nullptr;
+      loader ? reinterpret_cast<PFN_vkGetDeviceProcAddr>(VulkanProc(loader, "vkGetDeviceProcAddr")) : nullptr;
   auto get_fault = vk && get_device_proc ? reinterpret_cast<PFN_vkGetDeviceFaultInfoEXT>(
                                                get_device_proc(vk->GetVkDevice(), "vkGetDeviceFaultInfoEXT"))
                                          : nullptr;
@@ -627,7 +660,6 @@ void Device::ReportDeviceFault() {
     REXLOG_ERROR("[native_x_renderer] device fault: vendor \"{}\", code {:#x}, data {:#x}", v.description,
                  v.vendorFaultCode, v.vendorFaultData);
   }
-#endif
 }
 
 Device::FenceState Device::GetFenceState() {
@@ -654,7 +686,15 @@ bool Device::WindowCoversDisplay() {
   return top_left.x <= info.rcMonitor.left && top_left.y <= info.rcMonitor.top &&
          bottom_right.x >= info.rcMonitor.right && bottom_right.y >= info.rcMonitor.bottom;
 #else
-  return true;
+  // Linux: fullscreen, or a window at least its display's size (Wayland gives no window position).
+  const auto* native = static_cast<const rex::NativeWindow*>(window_);
+  auto* sdl = native ? static_cast<SDL_Window*>(native->sdl) : nullptr;
+  if (!sdl) return true;
+  if (SDL_GetWindowFlags(sdl) & SDL_WINDOW_FULLSCREEN) return true;
+  SDL_Rect display{};
+  int w = 0, h = 0;
+  if (!SDL_GetDisplayBounds(SDL_GetDisplayForWindow(sdl), &display) || !SDL_GetWindowSize(sdl, &w, &h)) return true;
+  return w >= display.w && h >= display.h;
 #endif
 }
 
