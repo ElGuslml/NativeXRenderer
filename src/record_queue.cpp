@@ -8,6 +8,8 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#else
+#include <pthread.h>
 #endif
 
 namespace native_x_renderer {
@@ -158,6 +160,8 @@ void RecordQueue::EndCommand() {
 void RecordQueue::ThreadMain() {
 #ifdef _WIN32
   SetThreadDescription(GetCurrentThread(), L"NativeXRenderer record");
+#else
+  pthread_setname_np(pthread_self(), "NXR record");
 #endif
   on_record_thread_ = true;
   while (true) {
