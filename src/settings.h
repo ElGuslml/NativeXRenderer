@@ -364,11 +364,17 @@ class Settings final : public rex::SettingOwner {
               "The DiligentCore calls recorded on a thread of their own while the renderer's thread prepares the "
                     "next commands (D154)");
   // renderer.cpp
-  REX_SETTING(bool, display_queue_drain, true,
+#if defined(__APPLE__)
+  static constexpr bool kDisplayQueueDrainDefault = false;  // D-next-10
+#else
+  static constexpr bool kDisplayQueueDrainDefault = true;
+#endif
+  REX_SETTING(bool, display_queue_drain, kDisplayQueueDrainDefault,
               "With the record thread (D154) and V-Sync: when the display's queue holds a frame more than it "
                     "needs (the frame before still unfinished at 16 Presents in a row while the GPU works under 80 % of "
                     "the interval), one frame is not shown, which ends the frame of latency and the uneven frame times "
-                    "it brought (D172); false: never");
+                    "it brought (D172); false: never. Off by default on macOS (D-next-10): MoltenVK's queue is not that deep, "
+                    "and the frames it left out were the stutters");
   // renderer.cpp
   REX_SETTING(i32, record_delay, 0,
               "Testing the record stage (record_queue.h): the DiligentCore calls the renderer has turned into "

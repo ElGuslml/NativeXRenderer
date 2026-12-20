@@ -7296,3 +7296,19 @@ the Vulkan cache is missed.
 (0 failed); the next starts create them in 0.6-1.0 s; the first song with 0 draws skipped (5 at the logos).
 
 **Revisit if:** MoltenVK compiles in parallel with a pipeline cache, or KosmicKrisp is the driver again.
+
+## D-next-10 — No display queue drain on macOS (2026-12-20, Gustavo)
+
+**Decision:** `native_x_renderer.display_queue_drain` (D172) is off by default on macOS; on elsewhere, as before.
+
+**Why:** D172 leaves a frame out when the display's queue looks a frame too deep, which on Windows' present ended a
+frame of latency and its uneven frame times. On macOS with MoltenVK the queue is not that deep (The Beatles: Rock Band's
+`vkWaitForPresentKHR` test: the frame before always on the display already), and with the record thread on (D154, GH
+Warriors of Rock's default) the drain made the stutters Gustavo saw in his first macOS session of GH Warriors of Rock:
+52 frames not shown in 3.5 minutes, the 1 % low at 40-50 FPS.
+
+**Result (GH Warriors of Rock, its menus left alone for 90 s each, MacBook Air M5, MoltenVK, FIFO):** with it the
+frame interval at the 99th percentile 19.8 ms in every 10 s window, the 1 % low 50.5 FPS, the 0.1 % low 33.9; without
+it 16.75 ms, 59.7 and 50.0.
+
+**Revisit if:** a macOS display queue that does hold an extra frame (another driver, a variable refresh display).

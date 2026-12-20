@@ -686,6 +686,7 @@ has the measurements).
 - [x] D-next-8: MoltenVK the Vulkan driver on macOS (`native_x_renderer.macos_driver`).
 - [x] D-next-9: no DiligentCore pipeline cache on macOS, Metal at full concurrency, the list in the `.app`'s Resources
       (the first preparation 76 -> 30 s).
+- [x] D-next-10: no display queue drain (D172) on macOS (GH Warriors of Rock's stutters with the record thread).
 - [ ] The decisions for the macOS port itself written (the loader, the layer, the present mode and letterbox
       defaults the game sets).
 - [ ] The rest of the tile GPU's cost: depth and stencil stored only when read later; fewer breaks of the main view;
