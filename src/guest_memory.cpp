@@ -530,7 +530,7 @@ void GuestMemory::CopyToMirror(uint32_t start, uint32_t length, const void* data
   // first copy after a read (read -> copy) and for a copy into a page copied since then (write -> write). The
   // buffer's state is DiligentCore's when the copy is recorded: decided in the operation, as the batches.
   if (!queue_.immediate()) data = queue_.Copy(data, length);
-  queue_.Push([this, start, length, data](IDeviceContext* context) {
+  queue_.PushKeepingClears([this, start, length, data](IDeviceContext* context) {
     const uint32_t page_shift = GetPageSizeLog2();
     const uint32_t page_first = start >> page_shift, page_last = (start + length - 1) >> page_shift;
     RESOURCE_STATE_TRANSITION_MODE mode = RESOURCE_STATE_TRANSITION_MODE_NONE;
@@ -556,7 +556,7 @@ void GuestMemory::CopyToMirror(uint32_t start, uint32_t length, const void* data
 
 void GuestMemory::PrepareForRead() {
   if (in_read_state_) return;
-  queue_.Push([buffer = buffer_.RawPtr()](IDeviceContext* context) {
+  queue_.PushKeepingClears([buffer = buffer_.RawPtr()](IDeviceContext* context) {
     StateTransitionDesc barrier{buffer, RESOURCE_STATE_UNKNOWN,
                                 RESOURCE_STATE_SHADER_RESOURCE | RESOURCE_STATE_INDEX_BUFFER,
                                 STATE_TRANSITION_FLAG_UPDATE_STATE};

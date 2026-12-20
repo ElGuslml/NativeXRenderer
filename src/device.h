@@ -49,6 +49,11 @@ class Device {
     if (queue_) queue_->Flush();
     return context_;
   }
+  // The context with every queued operation run and the clears waiting for the next draw's targets left waiting
+  // (D-next-6): for timestamps and other calls that touch no render target.
+  Diligent::IDeviceContext* context_keeping_clears() const {
+    return queue_ ? queue_->DirectKeepingClears() : context_;
+  }
   // The record stage's queue over the context (record_queue.h): the library's context calls go through it.
   RecordQueue& queue() const { return *queue_; }
   Diligent::ISwapChain* swap_chain() const { return swap_chain_; }

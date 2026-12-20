@@ -75,7 +75,7 @@ bool Primitives::UploadConverted() {
   const uint32_t offset = arena_uploaded_, size = arena_used_ - arena_uploaded_;
   const void* data = arena_.get() + offset;
   if (!queue_.immediate()) data = queue_.Copy(data, size);
-  queue_.Push([buffer = converted_.RawPtr(), offset, size, data](IDeviceContext* context) {
+  queue_.PushKeepingClears([buffer = converted_.RawPtr(), offset, size, data](IDeviceContext* context) {
     context->UpdateBuffer(buffer, offset, size, data, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
   });
   arena_uploaded_ = arena_used_;

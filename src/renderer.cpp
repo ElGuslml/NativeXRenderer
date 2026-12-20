@@ -709,10 +709,10 @@ class PassScope {
     if (!g_passes.enabled()) return;
     on_ = true;
     saved_ = g_passes.current();
-    g_passes.Mark(g_device->context(), g_passes.Key(kind));
+    g_passes.Mark(g_device->context_keeping_clears(), g_passes.Key(kind));
   }
   ~PassScope() {
-    if (on_) g_passes.Mark(g_device->context(), saved_);
+    if (on_) g_passes.Mark(g_device->context_keeping_clears(), saved_);
   }
 
  private:
@@ -1151,7 +1151,7 @@ void ExecuteDraw(const Command& c) {
     uint32_t primitive = g_registers->values[rg::XE_GPU_REG_VGT_DRAW_INITIATOR] & 0x3F;
     uint32_t where = (primitive == 8 ? PassTimer::kRectangles : 0) | (g_scene_view ? PassTimer::kInView : 0) |
                      (g_view_ended ? PassTimer::kAfterView : 0);
-    g_passes.Mark(g_device->context(),
+    g_passes.Mark(g_device->context_keeping_clears(),
                   g_passes.DrawKey(first_target, where, c.programs[1] ? c.programs[1]->hash : 0));
     g_passes.CountDraw();
   }
@@ -1391,10 +1391,14 @@ bool FillableTarget(const HostTarget& target) {
 void ClearColorRect(HostTarget* target, Blitter::Rect r, const float color[4]) {
   const std::array<float, 4> rgba{color[0], color[1], color[2], color[3]};
   if (ClipToTarget(*target, r)) {
-    Record([view = target->view, rgba](IDeviceContext* context) {
-      ITextureView* views[1] = {view};
-      context->SetRenderTargets(1, views, nullptr, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
-      context->ClearRenderTarget(view, rgba.data(), RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+    // D-next-6: in the next draw's render pass when that draw binds the target.
+    RecordQueue* queue = &g_device->queue();
+    queue->PushKeepingClears([queue, view = target->view, rgba](IDeviceContext* context) {
+      RecordQueue::TargetClear clear;
+      clear.view = view;
+      clear.color = true;
+      clear.rgba = rgba;
+      queue->ClearTarget(context, std::move(clear));
     });
   } else if (r.width && r.height && FillableTarget(*target)) {
     Record([view = target->view, rect = HostRect(target->scale, r), rgba](IDeviceContext* context) {
@@ -1411,9 +1415,14 @@ void ClearDepthStencilRect(HostTarget* target, Blitter::Rect r, bool depth, floa
     CLEAR_DEPTH_STENCIL_FLAGS clear_flags = CLEAR_DEPTH_FLAG_NONE;
     if (depth) clear_flags |= CLEAR_DEPTH_FLAG;
     if (stencil) clear_flags |= CLEAR_STENCIL_FLAG;
-    Record([view = target->view, clear_flags, z, s](IDeviceContext* context) {
-      context->SetRenderTargets(0, nullptr, view, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
-      context->ClearDepthStencil(view, clear_flags, z, s, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+    RecordQueue* queue = &g_device->queue();
+    queue->PushKeepingClears([queue, view = target->view, clear_flags, z, s](IDeviceContext* context) {
+      RecordQueue::TargetClear clear;
+      clear.view = view;
+      clear.flags = clear_flags;
+      clear.depth = z;
+      clear.stencil = s;
+      queue->ClearTarget(context, std::move(clear));
     });
   } else if (r.width && r.height && FillableTarget(*target)) {
     Record([view = target->view, rect = HostRect(target->scale, r), depth, z, stencil, s](IDeviceContext* context) {
@@ -1426,7 +1435,7 @@ void ClearDepthStencilRect(HostTarget* target, Blitter::Rect r, bool depth, floa
 
 void ExecuteClear(const Command& c) {
   RendererTime time;
-  if (g_passes.enabled()) g_passes.Mark(g_device->context(), g_passes.Key(PassTimer::kClear));
+  if (g_passes.enabled()) g_passes.Mark(g_device->context_keeping_clears(), g_passes.Key(PassTimer::kClear));
   uint32_t flags = c.r[1], stencil = c.r[5];
   // A rectangle (x1, y1, x2, y2): a target it covers is cleared whole (D78; Kameo clears its scene with the
   // target's own rectangle), a part of one is filled (D80). BeginTiling's own clear has one tile's rectangle, in the
@@ -1583,7 +1592,7 @@ void ExecuteResolve(const Command& c) {
   }
   HostTarget* source = TargetFor(surface);
   if (g_passes.enabled()) {
-    g_passes.Mark(g_device->context(), source ? g_passes.Key(PassTimer::kResolve, source->width, source->height)
+    g_passes.Mark(g_device->context_keeping_clears(), source ? g_passes.Key(PassTimer::kResolve, source->width, source->height)
                                               : g_passes.Key(PassTimer::kResolve));
   }
   // D159: the pause comes after the copy, which reads the reduced target, and after its clears (`clears` below, which
@@ -2598,7 +2607,7 @@ void ExecutePresentSynced(const Command& c) {
   if (g_frame_generation && !with_swap && PresentWithGeneratedFrame(c)) return;
   FrameImage* image = with_swap ? NextFrameImage() : nullptr;
   ITextureView* target = image ? image->rtv : g_device->swap_chain()->GetCurrentBackBufferRTV();
-  if (g_passes.enabled()) g_passes.Mark(g_device->context(), g_passes.Key(PassTimer::kPresent));
+  if (g_passes.enabled()) g_passes.Mark(g_device->context_keeping_clears(), g_passes.Key(PassTimer::kPresent));
   PresentFrontBuffer(c, target);
   g_overlay.Present(g_device->context(), target, desc.Width, desc.Height);
   if (!image) {
@@ -3667,6 +3676,16 @@ void ExecuteFrameEnd(const Command& c) {
                   delay);
     }
     g_device->queue().SetDelay(delay);
+    const bool clears_in_pass = GetSettings().clears_in_pass.Get();
+    static int logged_clears_in_pass = -1;
+    if (int(clears_in_pass) != logged_clears_in_pass) {
+      logged_clears_in_pass = int(clears_in_pass);
+      g_device->queue().Flush();
+      g_device->queue().SetClearsInPass(clears_in_pass);
+      REXLOG_INFO("[native_x_renderer] whole-target clears (D-next-6): {}",
+                  clears_in_pass ? "in the next draw's render pass when it binds the target"
+                                 : "each in a pass of its own");
+    }
     // D162: not while the pass timer measures (native_x_renderer_gpu_passes, read at startup): its state and its
     // timestamps are the renderer's thread's, and with no record thread every operation runs where it is queued.
     const bool asked = GetSettings().record_thread.Get();
@@ -3737,10 +3756,12 @@ void ExecuteFrameEnd(const Command& c) {
   g_motion.camera += draws.motion_camera;
   g_motion.max_drawn = std::max<uint64_t>(g_motion.max_drawn, draws.motion_drawn);
   if (g_frames_presented == 1 || g_frames_presented % 600 == 0) {
-    REXLOG_INFO("[native_x_renderer] renderer: frame {}: {} clears, {} resolves ({} skipped); {} render targets, {} "
+    const std::array<uint64_t, 2> clears = g_device->queue().TakeClearStats();
+    REXLOG_INFO("[native_x_renderer] renderer: frame {}: {} clears ({} target clears in a draw's render pass, {} in "
+                "passes of their own, D-next-6), {} resolves ({} skipped); {} render targets, {} "
                 "resolve targets ({} invalidated by guest memory changes, {} kept with their memory unchanged; {} fetches in "
                 "600 frames read guest memory a resolve had written)",
-                frame, g_stats.clears, g_stats.resolves, g_stats.skipped_resolves, g_targets.count(),
+                frame, g_stats.clears, clears[0], clears[1], g_stats.resolves, g_stats.skipped_resolves, g_targets.count(),
                 g_resolved.count(), g_resolved.TakeInvalidated(), g_resolved.TakeKept(), g_resolved.TakeGoneReads());
     FrameTimer::Result gpu = g_timer.Take();
     REXLOG_INFO("[native_x_renderer] renderer: frame {}: {} draw calls, {} drawn, {} without targets, {} failed, {} waiting for "

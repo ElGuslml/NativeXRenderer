@@ -947,7 +947,7 @@ bool GuestTextures::LoadFromMemory(HostTexture& host_texture, bool load_base, bo
       }
     }
   }
-  queue_.Push([&pipeline, scratch = RefCntAutoPtr<IBuffer>(scratch), source_base, source_mips,
+  queue_.PushKeepingClears([&pipeline, scratch = RefCntAutoPtr<IBuffer>(scratch), source_base, source_mips,
                texture = RefCntAutoPtr<ITexture>(host_texture.texture()), dispatches = std::move(dispatches),
                level_copies = std::move(level_copies)](IDeviceContext* context) {
     context->SetPipelineState(pipeline.pso);

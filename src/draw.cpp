@@ -153,7 +153,7 @@ class MappedBuffer {
  public:
   MappedBuffer(RecordQueue& queue, IBuffer* buffer) : queue_(queue), buffer_(buffer) {
     if (queue.immediate()) {
-      queue.Direct()->MapBuffer(buffer, MAP_WRITE, MAP_FLAG_DISCARD, data_);
+      queue.DirectKeepingClears()->MapBuffer(buffer, MAP_WRITE, MAP_FLAG_DISCARD, data_);
     } else {
       size_ = size_t(buffer->GetDesc().Size);
       data_ = queue.Alloc(size_);
@@ -162,10 +162,10 @@ class MappedBuffer {
   ~MappedBuffer() {
     if (!data_) return;
     if (queue_.immediate()) {
-      queue_.Direct()->UnmapBuffer(buffer_, MAP_WRITE);
+      queue_.DirectKeepingClears()->UnmapBuffer(buffer_, MAP_WRITE);
       return;
     }
-    queue_.Push([buffer = buffer_, data = data_, size = size_](IDeviceContext* context) {
+    queue_.PushKeepingClears([buffer = buffer_, data = data_, size = size_](IDeviceContext* context) {
       void* mapped = nullptr;
       context->MapBuffer(buffer, MAP_WRITE, MAP_FLAG_DISCARD, mapped);
       if (mapped) {
@@ -1265,7 +1265,7 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
                                               binding.dimension, binding.is_signed);
         if (pipeline->texture_objects[stage][i] != view) {
           // An operation (D153): a commit still queued must see the objects of its own draw.
-          queue.Push([variable, view](IDeviceContext*) { variable->Set(view); });
+          queue.PushKeepingClears([variable, view](IDeviceContext*) { variable->Set(view); });
           pipeline->texture_objects[stage][i] = view;
           ++stats_.bindings_set;
           bindings_changed = true;
@@ -1287,7 +1287,7 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
         IDeviceObject* sampler =
             textures_->Sampler(regs.GetTextureFetch(sampler_bindings[i].fetch_constant), sampler_bindings[i], lod_bias);
         if (pipeline->sampler_objects[stage][i] != sampler) {
-          queue.Push([variable, sampler](IDeviceContext*) { variable->Set(sampler); });
+          queue.PushKeepingClears([variable, sampler](IDeviceContext*) { variable->Set(sampler); });
           pipeline->sampler_objects[stage][i] = sampler;
           ++stats_.bindings_set;
           bindings_changed = true;
@@ -1331,9 +1331,10 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
   std::array<ITextureView*, 5> views{render_target_views[0], render_target_views[1], render_target_views[2],
                                      render_target_views[3], depth ? depth->view : nullptr};
   if (!bound_valid_ || bound_count_ != render_target_count || bound_ != views) {
-    queue.Push([views, render_target_count](IDeviceContext* context) {
+    // D-next-6: the clears waiting for these targets done as the pass they begin starts.
+    queue.PushKeepingClears([&queue, views, render_target_count](IDeviceContext* context) {
       ITextureView* colors[4] = {views[0], views[1], views[2], views[3]};
-      context->SetRenderTargets(render_target_count, colors, views[4], RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+      queue.BindTargets(context, render_target_count, colors, views[4]);
     });
     bound_ = views;
     bound_count_ = render_target_count;

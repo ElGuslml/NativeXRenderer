@@ -13,10 +13,19 @@
 // Data an operation needs later (constants, a snapshot of guest memory) is copied into the queue's arena (Alloc),
 // valid until the operation has run. Direct() and Sync() wait until every queued operation has run (with the record
 // thread: until it is idle), then the calling thread uses the context: one thread at a time ever does.
+//
+// D-next-6: a clear of a whole target waits for the next draw's targets (ClearTarget, BindTargets): cleared as the render
+// pass that draw begins starts (DiligentCore's clear of a bound target before the pass has begun: the attachment's
+// load action), not in a pass of its own that a tile GPU stores whole and the next pass loads again. Every other
+// operation, and whoever takes the context (Direct, Sync, Flush), clears the waiting targets first as before; the
+// operations pushed with PushKeepingClears leave them waiting: those that neither bind, read nor write a render
+// target (state, the library's own buffers and textures).
 
 #pragma once
 
 #include <condition_variable>
+#include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -29,6 +38,8 @@
 #include <vector>
 
 #include "DeviceContext.h"
+#include "RefCntAutoPtr.hpp"
+#include "TextureView.h"
 
 namespace native_x_renderer {
 
@@ -50,14 +61,34 @@ class RecordQueue {
   // Queues `op(IDeviceContext*)`, or runs it at once.
   template <typename Op>
   void Push(Op&& op) {
-    if (immediate() || on_record_thread_) {
-      op(context_);
-      return;
-    }
-    using Stored = std::decay_t<Op>;
-    void* where = Allocate(sizeof(Stored), alignof(Stored));
-    Stored* stored = new (where) Stored(std::forward<Op>(op));
-    current_->ops.push_back({&Run<Stored>, stored});
+    PushOp<false>(std::forward<Op>(op));
+  }
+  // The same for an operation that neither binds, reads nor writes a render target (D-next-6): the clears waiting for the
+  // next draw's targets stay waiting.
+  template <typename Op>
+  void PushKeepingClears(Op&& op) {
+    PushOp<true>(std::forward<Op>(op));
+  }
+
+  // D-next-6: a whole target's clear, a color target's or a depth-stencil target's (flags), in an operation as it runs.
+  struct TargetClear {
+    Diligent::RefCntAutoPtr<Diligent::ITextureView> view;
+    bool color = false;
+    std::array<float, 4> rgba{};
+    Diligent::CLEAR_DEPTH_STENCIL_FLAGS flags = Diligent::CLEAR_DEPTH_FLAG_NONE;
+    float depth = 0.0f;
+    uint8_t stencil = 0;
+  };
+  // Waits for the next draw's targets (clears_in_pass on), or is done now in a pass of its own (off).
+  void ClearTarget(Diligent::IDeviceContext* context, TargetClear clear);
+  // A draw's targets bound (pushed with PushKeepingClears): the waiting clears of other targets done first, those of
+  // these targets in the render pass the draw begins.
+  void BindTargets(Diligent::IDeviceContext* context, uint32_t count, Diligent::ITextureView* const* colors,
+                   Diligent::ITextureView* depth);
+  void SetClearsInPass(bool on) { clears_in_pass_ = on; }
+  // For the log: clears done as a pass's load action, and in passes of their own, since the last call.
+  std::array<uint64_t, 2> TakeClearStats() {
+    return {clears_joined_.exchange(0, std::memory_order_relaxed), clears_alone_.exchange(0, std::memory_order_relaxed)};
   }
 
   // Memory for an operation's data, valid until it has run (in immediate mode, until the next Alloc).
@@ -74,9 +105,15 @@ class RecordQueue {
   // record thread only). Called after Present's operation, so that the Present runs as soon as the frame is recorded,
   // not once the next frames have queued enough commands for EndCommand's batch.
   void HandOver();
-  // The context, with every queued operation run first.
+  // The context, with every queued operation run first and the waiting clears done (D-next-6).
   Diligent::IDeviceContext* Direct() {
     Flush();
+    return context_;
+  }
+  // The context with every queued operation run, the clears left waiting: for calls that neither bind, read nor write
+  // a render target (mapping the library's buffers, timestamps).
+  Diligent::IDeviceContext* DirectKeepingClears() {
+    FlushOps();
     return context_;
   }
 
@@ -107,15 +144,33 @@ class RecordQueue {
 
  private:
   struct Entry {
-    void (*run)(void* op, Diligent::IDeviceContext* context);  // runs and destroys
+    void (*run)(void* op, Diligent::IDeviceContext* context, RecordQueue* queue);  // runs and destroys
     void* op;
   };
-  template <typename Op>
-  static void Run(void* op, Diligent::IDeviceContext* context) {
+  template <typename Op, bool kKeepClears>
+  static void Run(void* op, Diligent::IDeviceContext* context, RecordQueue* queue) {
+    if constexpr (!kKeepClears) queue->ApplyClears(context);
     Op* typed = static_cast<Op*>(op);
     (*typed)(context);
     typed->~Op();
   }
+  template <bool kKeepClears, typename Op>
+  void PushOp(Op&& op) {
+    if (immediate() || on_record_thread_) {
+      if constexpr (!kKeepClears) ApplyClears(context_);
+      op(context_);
+      return;
+    }
+    using Stored = std::decay_t<Op>;
+    void* where = Allocate(sizeof(Stored), alignof(Stored));
+    Stored* stored = new (where) Stored(std::forward<Op>(op));
+    current_->ops.push_back({&Run<Stored, kKeepClears>, stored});
+  }
+  // D-next-6: the waiting clears done, each in a pass of its own.
+  void ApplyClears(Diligent::IDeviceContext* context);
+  static void ApplyClear(Diligent::IDeviceContext* context, const TargetClear& clear);
+  // Flush without the waiting clears.
+  void FlushOps();
   // A batch of operations and the arena they and their data live in (chunks of kChunkSize, or larger for a larger
   // block), reused once run.
   static constexpr size_t kChunkSize = size_t(1) << 20;
@@ -127,7 +182,7 @@ class RecordQueue {
     std::vector<Entry> ops;
     std::vector<Chunk> chunks;
     size_t chunk = 0;
-    void RunAll(Diligent::IDeviceContext* context);
+    void RunAll(Diligent::IDeviceContext* context, RecordQueue* queue);
   };
   void* Allocate(size_t bytes, size_t alignment);
   void RunCurrent();
@@ -151,6 +206,11 @@ class RecordQueue {
   std::vector<std::unique_ptr<Batch>> free_;
   bool running_ = false, stop_ = false;
   static thread_local bool on_record_thread_;
+
+  // D-next-6: the clears waiting for the next draw's targets, used by whichever thread runs the operations.
+  bool clears_in_pass_ = true;
+  std::vector<TargetClear> clears_;
+  std::atomic<uint64_t> clears_joined_{0}, clears_alone_{0};
   Stats stats_;
 };
 

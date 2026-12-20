@@ -356,6 +356,11 @@ class Settings final : public rex::SettingOwner {
               "The front buffer through the gamma ramp straight into the window's image when it is of the "
                     "window's size and nothing scales it (D163): one pass instead of the ramp into a texture, a clear "
                     "and a copy. The same picture (the ramp's result rounded as the texture held it); false: as before");
+  // renderer.cpp, record_queue.cpp
+  REX_SETTING(bool, clears_in_pass, true,
+              "A clear of a whole target done as the next draw's render pass starts (its load action) when that draw "
+                    "binds the target (D-next-6), not in a pass of its own: on a tile GPU (Apple's) each pass stores its "
+                    "targets whole and the next loads them again. false: as before");
   // renderer.cpp
   REX_SETTING(bool, upscale_late, false,
               "DLSS's evaluation one frame late (D164): at the upscale point the motion vectors are drawn and the "
@@ -494,6 +499,7 @@ inline constexpr struct {
     {"native_x_renderer_record_delay", "native_x_renderer.record_delay"},
     {"native_x_renderer_upload_ahead", "native_x_renderer.upload_ahead"},
     {"native_x_renderer_present_one_pass", "native_x_renderer.present_one_pass"},
+    {"native_x_renderer_clears_in_pass", "native_x_renderer.clears_in_pass"},
     {"native_x_renderer_upscale_late", "native_x_renderer.upscale_late"},
     {"native_x_renderer_gpu_passes", "native_x_renderer.gpu_passes"},
     {"native_x_renderer_specialize", "native_x_renderer.specialize"},

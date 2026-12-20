@@ -24,9 +24,9 @@ RecordQueue::~RecordQueue() {
   Flush();
 }
 
-void RecordQueue::Batch::RunAll(Diligent::IDeviceContext* context) {
+void RecordQueue::Batch::RunAll(Diligent::IDeviceContext* context, RecordQueue* queue) {
   // Operations queued while running (none expected) run in the same pass.
-  for (size_t i = 0; i < ops.size(); ++i) ops[i].run(ops[i].op, context);
+  for (size_t i = 0; i < ops.size(); ++i) ops[i].run(ops[i].op, context, queue);
   ops.clear();
   for (Chunk& c : chunks) c.used = 0;
   chunk = 0;
@@ -92,7 +92,7 @@ void RecordQueue::SetThreaded(bool on) {
 void RecordQueue::RunCurrent() {
   if (flushing_) return;  // an operation that takes the context directly runs inside the flush already
   flushing_ = true;
-  current_->RunAll(context_);
+  current_->RunAll(context_, this);
   flushing_ = false;
 }
 
@@ -127,7 +127,7 @@ void RecordQueue::WaitIdle() {
   stats_.wait_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 }
 
-void RecordQueue::Flush() {
+void RecordQueue::FlushOps() {
   if (on_record_thread_) return;
   if (threaded()) {
     Submit();
@@ -135,6 +135,84 @@ void RecordQueue::Flush() {
     return;
   }
   RunCurrent();
+}
+
+void RecordQueue::Flush() {
+  if (on_record_thread_) return;
+  FlushOps();
+  ApplyClears(context_);
+}
+
+void RecordQueue::ApplyClear(Diligent::IDeviceContext* context, const TargetClear& clear) {
+  using namespace Diligent;
+  ITextureView* view = clear.view.RawPtr();
+  if (clear.color) {
+    context->SetRenderTargets(1, &view, nullptr, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+    context->ClearRenderTarget(view, clear.rgba.data(), RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+  } else {
+    context->SetRenderTargets(0, nullptr, view, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+    context->ClearDepthStencil(view, clear.flags, clear.depth, clear.stencil, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+  }
+}
+
+void RecordQueue::ApplyClears(Diligent::IDeviceContext* context) {
+  if (clears_.empty()) return;
+  for (const TargetClear& clear : clears_) ApplyClear(context, clear);
+  clears_alone_.fetch_add(clears_.size(), std::memory_order_relaxed);
+  clears_.clear();
+}
+
+void RecordQueue::ClearTarget(Diligent::IDeviceContext* context, TargetClear clear) {
+  if (!clears_in_pass_) {
+    ApplyClear(context, clear);
+    clears_alone_.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
+  // A target cleared again before a draw: one clear, the later values (a depth-stencil target's parts merged).
+  for (TargetClear& waiting : clears_) {
+    if (waiting.view != clear.view || waiting.color != clear.color) continue;
+    if (clear.color) {
+      waiting.rgba = clear.rgba;
+    } else {
+      if (clear.flags & Diligent::CLEAR_DEPTH_FLAG) waiting.depth = clear.depth;
+      if (clear.flags & Diligent::CLEAR_STENCIL_FLAG) waiting.stencil = clear.stencil;
+      waiting.flags |= clear.flags;
+    }
+    return;
+  }
+  clears_.push_back(std::move(clear));
+}
+
+void RecordQueue::BindTargets(Diligent::IDeviceContext* context, uint32_t count, Diligent::ITextureView* const* colors,
+                              Diligent::ITextureView* depth) {
+  using namespace Diligent;
+  // The waiting clears of targets this draw does not bind: done first, each in a pass of its own as before.
+  size_t joined = 0;
+  for (size_t i = 0; i < clears_.size(); ++i) {
+    TargetClear& clear = clears_[i];
+    ITextureView* view = clear.view.RawPtr();
+    const bool bound = clear.color ? std::find(colors, colors + count, view) != colors + count : view == depth;
+    if (!bound) {
+      ApplyClear(context, clear);
+      clears_alone_.fetch_add(1, std::memory_order_relaxed);
+      continue;
+    }
+    if (joined != i) clears_[joined] = std::move(clear);
+    ++joined;
+  }
+  clears_.resize(joined);
+  context->SetRenderTargets(count, const_cast<ITextureView**>(colors), depth, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+  // These targets' clears before the pass begins: DiligentCore makes them its load action.
+  for (const TargetClear& clear : clears_) {
+    if (clear.color) {
+      context->ClearRenderTarget(clear.view, clear.rgba.data(), RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+    } else {
+      context->ClearDepthStencil(clear.view, clear.flags, clear.depth, clear.stencil,
+                                 RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+    }
+  }
+  clears_joined_.fetch_add(clears_.size(), std::memory_order_relaxed);
+  clears_.clear();
 }
 
 void RecordQueue::HandOver() {
@@ -153,7 +231,7 @@ void RecordQueue::EndCommand() {
   }
   if (delay_ && ++commands_ >= delay_) {
     commands_ = 0;
-    Flush();
+    FlushOps();
   }
 }
 
@@ -171,7 +249,7 @@ void RecordQueue::ThreadMain() {
       submitted_.pop_front();
       running_ = true;
     }
-    batch->RunAll(context_);
+    batch->RunAll(context_, this);
     {
       std::lock_guard<std::mutex> lock(mutex_);
       free_.push_back(std::move(batch));

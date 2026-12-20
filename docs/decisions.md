@@ -7206,3 +7206,30 @@ across the display's blank, and D172 leaves a few unshown at each pass.
 6.26 ms frames, nothing waited for the GPU and no frame unshown after the loading. One earlier boot, the first after
 the build, waited for the GPU in every window (57 frames unshown); not seen again, its cause not known. The player's
 display not tried yet.
+## D-next-6 — A whole target's clear in the next draw's render pass (2026-12-09, Gustavo)
+
+**Decision:** a clear of a whole color or depth-stencil target waits in the record queue (`RecordQueue::ClearTarget`)
+and is done by the next draw's bind (`BindTargets`) after `SetRenderTargets`, when that draw binds the target: before
+the render pass has begun, DiligentCore makes it the attachment's load action (`VK_ATTACHMENT_LOAD_OP_CLEAR` with
+dynamic rendering; `vkCmdClearAttachments` in the same pass with render pass objects). A waiting clear of a target the
+draw does not bind is done first as before, in a pass of its own. Every other operation, and whoever takes the context
+(`Direct`, `Sync`, `Flush`, `Device::context()`), does the waiting clears first; the operations that neither bind, read
+nor write a render target are pushed with `PushKeepingClears` and leave them waiting: shader variables, the mapped
+constant buffers (`DirectKeepingClears`), the guest memory mirror's copies and barrier, the converted indices, the
+guest texture loads, the pass timer's timestamps. `native_x_renderer.clears_in_pass` (true) turns it off. The log's
+clear line counts the clears done in a draw's pass and in passes of their own.
+
+**Why:** on Apple's tile GPU (the macOS port, MoltenVK and KosmicKrisp) every render pass loads its attachments from
+memory and stores them back whole. The clear functions bound the target alone and cleared it, so a clear was a pass
+that wrote the whole target and the next draw's pass read it back: for The Beatles: Rock Band's main view at
+2560x1440, color and depth each. Desktop GPUs pay little for it; a tile GPU pays the bandwidth.
+
+**Result (The Beatles: Rock Band, Hello Goodbye with autoplay, MacBook Air M5, KosmicKrisp, 2560x1440 with SMAA, A/B
+with the setting, a 4 s Metal System Trace 60 s into the song):** about 7.5 clears a frame now in a draw's pass, 4-5
+still alone (targets resolved or drawn into after another one first). Metal render encoders 67 -> 60 a frame,
+fragment time 12.2 -> 10.5 ms, vertex 0.81 -> 0.56 ms; the GPU's frequency x busy over the song (macmon) 3-5 % lower,
+its power 4.38 -> 4.34 W (the GPU stays near 1 GHz); 60 FPS either way; the picture the same.
+
+**Revisit if:** a draw reads (samples) a target whose clear waits for a later bind (none does: the sampling draw binds
+its own targets, which does every other target's waiting clear first); or DiligentCore keeps pending clears across a
+change of render targets itself.
