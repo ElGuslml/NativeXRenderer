@@ -62,6 +62,10 @@ bool ShaderCache::Initialize(IRenderDevice* device, const RenderScale& scale, bo
   device_ = device;
   scale_ = scale;
   scale_in_constants_ = scale_in_constants;
+  no_contraction_ = GetSettings().no_contraction.Get();
+  REXLOG_INFO("[native_x_renderer] shader arithmetic decorated NoContraction (D-next-7): {}",
+              no_contraction_ ? "yes (the console's rounding, no fused multiply-adds)"
+                              : "no (fused multiply-adds; the position output invariant)");
   // What the device created by device.cpp has. DiligentCore enables neither clip and cull distances nor
   // sample rate shading, and NativeXRenderer sets texture swizzles in the shader (system constants) rather
   // than in image views. Memory export (vertex and pixel stores) is not used by POTCAWE; off for now.
@@ -82,7 +86,7 @@ bool ShaderCache::Initialize(IRenderDevice* device, const RenderScale& scale, bo
               features_.sample_rate_shading ? "on" : "off",
               features_.sample_rate_shading ? "dithers in 2x2 as on the console (D138)" : "is off");
   translator_ = std::make_unique<rg::SPIRVShaderTranslator>(features_, true, true, false);
-  ConfigureScale(*translator_);
+  ConfigureTranslator(*translator_);
   // D146: needs the textures named by their place, so that a specialized pipeline shares its generic one's resource
   // signature and binding sets.
   specialize_ = GetSettings().specialize.Get() && ResourceSignatureOn();
@@ -95,7 +99,8 @@ bool ShaderCache::Initialize(IRenderDevice* device, const RenderScale& scale, bo
   return true;
 }
 
-void ShaderCache::ConfigureScale(rg::SPIRVShaderTranslator& translator) const {
+void ShaderCache::ConfigureTranslator(rg::SPIRVShaderTranslator& translator) const {
+  translator.SetNoContraction(no_contraction_);
   if (scale_in_constants_) {
     // Read from the system constants (the SDK's recomp change 73, D128): the translation is the same at every scale.
     translator.SetDynamicResolutionScale(true);
@@ -239,7 +244,7 @@ IShader* ShaderCache::GetMotionShader(rg::SPIRVShader& shader, uint64_t modifica
 
 void ShaderCache::Worker() {
   rg::SPIRVShaderTranslator translator(features_, true, true, false);
-  ConfigureScale(translator);
+  ConfigureTranslator(translator);
   while (!shutdown_.load(std::memory_order_acquire)) {
     Job job;
     {

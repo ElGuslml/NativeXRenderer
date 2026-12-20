@@ -74,6 +74,17 @@ class Settings final : public rex::SettingOwner {
               "For a game whose profile lists them (D143): a filter's sample offsets in a texture's texels follow "
                     "the texture's size on the host (a shadow map drawn larger by the shadow quality: its samples stay "
                     "neighbours, smooth edges); false = the game's offsets, which step over host texels");
+  // shaders.cpp
+#if defined(__APPLE__)
+  static constexpr bool kNoContractionDefault = false;
+#else
+  static constexpr bool kNoContractionDefault = true;
+#endif
+  REX_SETTING(bool, no_contraction, kNoContractionDefault,
+              "The translated shaders' arithmetic decorated NoContraction (read at startup, D-next-7): the console's "
+                    "rounding, no fused multiply-adds. Off by default on macOS: Apple GPUs pay for every such "
+                    "operation (SPIRV-Cross's MSL makes each a call that is not inlined; Mesa keeps each unfused); "
+                    "the position output stays invariant");
   // draw.cpp
   REX_SETTING(bool, scale_in_constants, true,
               "The translated shaders read the render scale they revert from each draw's constants (read at "
@@ -443,6 +454,7 @@ inline constexpr struct {
     {"native_x_renderer_alpha_to_coverage", "native_x_renderer.alpha_to_coverage"},
     {"native_x_renderer_texel_offset_constants", "native_x_renderer.texel_offset_constants"},
     {"native_x_renderer_scale_in_constants", "native_x_renderer.scale_in_constants"},
+    {"native_x_renderer_no_contraction", "native_x_renderer.no_contraction"},
     {"native_x_renderer_unwatch_rewritten", "native_x_renderer.unwatch_rewritten"},
     {"native_x_renderer_map_guest_memory", "native_x_renderer.map_guest_memory"},
     {"native_x_renderer_compare_unwatched", "native_x_renderer.compare_unwatched"},

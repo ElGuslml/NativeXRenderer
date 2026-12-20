@@ -7233,3 +7233,28 @@ its power 4.38 -> 4.34 W (the GPU stays near 1 GHz); 60 FPS either way; the pict
 **Revisit if:** a draw reads (samples) a target whose clear waits for a later bind (none does: the sampling draw binds
 its own targets, which does every other target's waiting clear first); or DiligentCore keeps pending clears across a
 change of render targets itself.
+
+## D-next-7 — No NoContraction in the translated shaders on macOS (2026-12-09, Gustavo)
+
+**Decision:** `native_x_renderer.no_contraction` (read at startup; false on macOS, true elsewhere) is passed to both
+shader translators (`ShaderCache::ConfigureTranslator`) through the SDK's new `SPIRVShaderTranslator::SetNoContraction`
+(the SDK's `feat/macos` branch): off, the translated arithmetic carries no NoContraction decoration and the position
+output's member is decorated Invariant too, so the passes of multipass rendering (a depth prepass, a later pass tested
+for equal depth) still place a vertex alike.
+
+**Why:** the SDK's SPIR-V translator decorates every guest ALU operation and most of the fetch, output and
+render-backend arithmetic NoContraction (about 160 sites): the console's rounding, no fused multiply-adds. SPIRV-Cross's
+MSL, which MoltenVK compiles, writes each such operation as a call to an `[[clang::optnone]]` function: hundreds a
+shader, not inlined, and Apple GPUs spill registers around them. Battlefield 1943 Reborn's macOS port, built on a copy
+of this library, found it first (their SDK fork's `SetNoContraction`; "the M1 Air at 720p: 19.5 FPS with them, 90
+without").
+
+**Result (The Beatles: Rock Band, Hello Goodbye with autoplay, MacBook Air M5, 2560x1440 with SMAA and D-next-6, 200 s of
+the song):** MoltenVK 1.4.2: GPU 9.06 -> 1.99 W, GPU MHz x busy 1312 -> 257 (-80 %), chip 12.97 -> 5.31 W, 55.15 -> 59.98
+FPS (968 -> 4 refreshes missed); the picture the same. KosmicKrisp (Mesa): no change (GPU 4.30 W either way; its
+compiler fuses no less with the decoration, or pays nothing for it), so MoltenVK now takes half KosmicKrisp's GPU
+power. With MoltenVK the Metal HUD also shows the frames presented "Direct" (KosmicKrisp: "Composited") and a present
+delay of 24 ms (KosmicKrisp: 49 ms).
+
+**Revisit if:** a game shows a difference from the console's rounding (z-fighting between passes, a value compared for
+equality); or SPIRV-Cross writes NoContraction operations inline.

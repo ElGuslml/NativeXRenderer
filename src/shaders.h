@@ -135,12 +135,14 @@ class ShaderCache {
   std::vector<uint32_t> HostModule(const rex::gpu::Shader::Translation& translation) const;
   void Queue(Job job);
   // The scale the translations revert, as Initialize was told (D128).
-  void ConfigureScale(rex::gpu::SPIRVShaderTranslator& translator) const;
+  // The render scale's place (ConfigureScale's choice) and the NoContraction decoration (D-next-7).
+  void ConfigureTranslator(rex::gpu::SPIRVShaderTranslator& translator) const;
 
   Diligent::IRenderDevice* device_ = nullptr;
   rex::gpu::SPIRVShaderTranslator::Features features_;
   RenderScale scale_;
   bool scale_in_constants_ = true;
+  bool no_contraction_ = true;  // D-next-7
   PipelineStorage* storage_ = nullptr;
   std::unique_ptr<rex::gpu::SPIRVShaderTranslator> translator_;
   rex::string::StringBuffer disassembly_buffer_;
