@@ -11,10 +11,19 @@
 #include <cmath>
 #include <cstring>
 
+#include <rex/memory/virtual_memory.h>
+
+#include "platform.h"
+
+#ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#endif
 
 #include <xxhash.h>
 
@@ -40,7 +49,7 @@ constexpr uint32_t kCheckChunk = 8;
 CheckWorkers::CheckWorkers(uint32_t count) {
   for (uint32_t i = 0; i < count; ++i) {
     threads_.emplace_back([this, i] {
-      SetThreadDescription(GetCurrentThread(), (L"NativeXRenderer memory checks " + std::to_wstring(i)).c_str());
+      platform::NameThisThread(("NativeXRenderer memory checks " + std::to_string(i)).c_str());
       Work();
     });
   }
@@ -106,7 +115,7 @@ GuestMemory::~GuestMemory() {
   if (invalidation_watch_) UnregisterGlobalWatch(invalidation_watch_);
   stop_mapping_ = true;
   if (map_thread_.joinable()) map_thread_.join();
-  if (copy_) VirtualFree(copy_, 0, MEM_RELEASE);
+  if (copy_) rex::memory::DeallocFixed(copy_, kBufferSize, rex::memory::DeallocationType::kRelease);
 }
 
 bool GuestMemory::Initialize() {
@@ -131,7 +140,8 @@ bool GuestMemory::Initialize() {
   invalidation_watch_ = RegisterGlobalWatch(CountInvalidation, this);
   if (GetSettings().map_guest_memory.Get()) MapAhead();
   // D110: address space only; the blocks the unwatched pages fall in are committed as they are first copied.
-  copy_ = static_cast<uint8_t*>(VirtualAlloc(nullptr, kBufferSize, MEM_RESERVE, PAGE_NOACCESS));
+  copy_ = static_cast<uint8_t*>(rex::memory::AllocFixed(nullptr, kBufferSize, rex::memory::AllocationType::kReserve,
+                                                            rex::memory::PageAccess::kNoAccess));
   if (!copy_) {
     REXLOG_WARN("[native_x_renderer] could not reserve {} MB for the unwatched pages' copy: they are compared by hash",
                 kBufferSize >> 20);
@@ -156,17 +166,35 @@ void GuestMemory::MapAhead() {
   // a 64 KB block that fails is read page by page. Below normal priority, about 130 ms for 512 MB.
   const uint8_t* base = internal::PhysicalPointer(0);
   map_thread_ = std::thread([this, base] {
-    SetThreadDescription(GetCurrentThread(), L"NativeXRenderer guest memory mapping");
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    platform::NameThisThread("NativeXRenderer guest memory mapping");
+    platform::LowerThisThreadPriority();
     const auto start = std::chrono::steady_clock::now();
     std::vector<uint8_t> block(0x10000);
+    // A read that fails on a page without access instead of faulting: ReadProcessMemory on Windows,
+    // mach_vm_read_overwrite on macOS (whose pages are 16 KB on Apple silicon: the per-page retry steps by the host's).
+#ifdef _WIN32
     const HANDLE process = GetCurrentProcess();
+    auto read = [process](const uint8_t* from, uint8_t* to, size_t size) {
+      SIZE_T done = 0;
+      return ReadProcessMemory(process, from, to, size, &done) != FALSE;
+    };
+    const uint32_t host_page = 4096;
+#elif defined(__APPLE__)
+    auto read = [](const uint8_t* from, uint8_t* to, size_t size) {
+      mach_vm_size_t done = 0;
+      return mach_vm_read_overwrite(mach_task_self(), mach_vm_address_t(from), size, mach_vm_address_t(to), &done) ==
+             KERN_SUCCESS;
+    };
+    const uint32_t host_page = uint32_t(vm_page_size);
+#else
+    auto read = [](const uint8_t*, uint8_t*, size_t) { return true; };  // not mapped ahead
+    const uint32_t host_page = 4096;
+#endif
     uint32_t unreadable = 0;
     for (uint32_t offset = 0; offset < kBufferSize && !stop_mapping_; offset += uint32_t(block.size())) {
-      SIZE_T read = 0;
-      if (ReadProcessMemory(process, base + offset, block.data(), block.size(), &read)) continue;
-      for (uint32_t page = 0; page < block.size(); page += 4096) {
-        if (!ReadProcessMemory(process, base + offset + page, block.data(), 1, &read)) ++unreadable;
+      if (read(base + offset, block.data(), block.size())) continue;
+      for (uint32_t page = 0; page < block.size(); page += host_page) {
+        if (!read(base + offset + page, block.data(), 1)) ++unreadable;
       }
     }
     REXLOG_INFO("[native_x_renderer] guest memory mapped ahead in {:.0f} ms ({} pages without access) (D108)",
@@ -316,10 +344,11 @@ bool GuestMemory::UnwatchedUnchanged(uint32_t page) const {
 bool GuestMemory::CommitCopy(uint32_t page) {
   const uint32_t block = (page << GetPageSizeLog2()) / kCopyCommitSize;
   if (copy_committed_[block]) return true;
-  if (!VirtualAlloc(copy_ + size_t(block) * kCopyCommitSize, kCopyCommitSize, MEM_COMMIT, PAGE_READWRITE)) {
+  if (!rex::memory::AllocFixed(copy_ + size_t(block) * kCopyCommitSize, kCopyCommitSize,
+                              rex::memory::AllocationType::kCommit, rex::memory::PageAccess::kReadWrite)) {
     REXLOG_WARN("[native_x_renderer] could not commit memory for the unwatched pages' copy: they are compared by hash "
                 "from now on");
-    VirtualFree(copy_, 0, MEM_RELEASE);
+    rex::memory::DeallocFixed(copy_, kBufferSize, rex::memory::DeallocationType::kRelease);
     copy_ = nullptr;
     copy_committed_bytes_ = 0;
     compare_unwatched_ = false;

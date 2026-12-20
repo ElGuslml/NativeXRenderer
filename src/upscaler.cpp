@@ -17,7 +17,7 @@
 #include "glsl.h"
 #include "motion.h"
 
-#if NATIVE_X_RENDERER_DLSS
+#if NATIVE_X_RENDERER_SUPER_RESOLUTION
 #include "SuperResolution.h"
 #include "SuperResolutionFactory.h"
 #endif

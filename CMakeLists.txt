@@ -166,6 +166,7 @@ add_library(native_x_renderer STATIC
     src/tools.cpp
     src/draw.cpp
     src/machine.cpp
+    src/platform.cpp
     src/nvidia_profile.cpp
     src/settings.cpp
     src/hotkeys.cpp
@@ -227,8 +228,13 @@ target_link_libraries(native_x_renderer PRIVATE
     Diligent-Common
     xxHash::xxhash
 )
-if(TARGET Diligent-SuperResolution-static AND DILIGENT_DLSS_SUPPORTED)
+# The SuperResolution module's interfaces are needed wherever it is built (the upscaler holds its objects); DLSS only
+# where Diligent supports it (Windows). macOS: the module without a provider.
+if(TARGET Diligent-SuperResolution-static)
   target_link_libraries(native_x_renderer PRIVATE Diligent-SuperResolution-static)
+  target_compile_definitions(native_x_renderer PRIVATE NATIVE_X_RENDERER_SUPER_RESOLUTION=1)
+endif()
+if(TARGET Diligent-SuperResolution-static AND DILIGENT_DLSS_SUPPORTED)
   target_compile_definitions(native_x_renderer PRIVATE NATIVE_X_RENDERER_DLSS=1)
 endif()
 # NVIDIA's DLSS runtime 310.9.16 (D157), from NVIDIA's own DLSS SDK repository (tag v310.9.16), fetched when configuring

@@ -6,6 +6,8 @@
 #include <chrono>
 #include <cstring>
 
+#include "platform.h"
+
 #ifdef _WIN32
 #include <windows.h>
 #endif
@@ -156,9 +158,7 @@ void RecordQueue::EndCommand() {
 }
 
 void RecordQueue::ThreadMain() {
-#ifdef _WIN32
-  SetThreadDescription(GetCurrentThread(), L"NativeXRenderer record");
-#endif
+  platform::NameThisThread("NativeXRenderer record");
   on_record_thread_ = true;
   while (true) {
     std::unique_ptr<Batch> batch;

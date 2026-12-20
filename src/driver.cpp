@@ -263,9 +263,14 @@ class NativeDriver final : public gpu::XenosGraphicsDriverBase, public rex::ui::
   std::string_view GetName() const override { return "native"; }
 
   rex::Result<void> SetSurface(const rex::NativeWindow& window) override {
-    window_ = window.type == rex::NativeWindow::Type::kWin32 ? window.window : nullptr;
+    // Windows: the HWND. macOS: the window's CAMetalLayer, which the SDK creates on SDL's Metal view (device.cpp makes
+    // the Vulkan surface on that view).
+    window_ = window.type == rex::NativeWindow::Type::kWin32   ? window.window
+              : window.type == rex::NativeWindow::Type::kCocoa ? window.layer
+                                                               : nullptr;
     if (!window_) {
-      return rex::Err(rex::ErrorCategory::kPlatform, "NativeXRenderer draws into a Windows window only");
+      return rex::Err(rex::ErrorCategory::kPlatform,
+                      "NativeXRenderer draws into a Windows window or a macOS window with a Metal layer only");
     }
     // The base class's vsync worker asks this window for its monitor (gpu.vblank_follows_display); its own
     // SetSurface is not called, as it would create the SDK's presenter.

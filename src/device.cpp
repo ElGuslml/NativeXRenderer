@@ -32,6 +32,10 @@
 #include <vulkan/vulkan_core.h>
 #include "RenderDeviceVk.h"
 #include "SwapChainVk.h"
+#include "platform.h"
+#if defined(__APPLE__)
+#include "MacOSNativeWindow.h"
+#endif
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -77,17 +81,43 @@ void DILIGENT_CALL_TYPE OnDiligentMessage(DEBUG_MESSAGE_SEVERITY severity, const
 
 namespace {
 
+// A Vulkan 1.3 instance to ask the loader about the GPUs before DiligentCore creates its own. With the loader's
+// portability enumeration (macOS: MoltenVK is a portability driver, listed only when the instance asks for them).
+VkResult CreateProbeInstance(PFN_vkCreateInstance create_instance, VkInstance& instance) {
+  auto enumerate = reinterpret_cast<PFN_vkEnumerateInstanceExtensionProperties>(
+      platform::VulkanProc("vkEnumerateInstanceExtensionProperties"));
+  bool portability = false;
+  if (enumerate) {
+    uint32_t count = 0;
+    enumerate(nullptr, &count, nullptr);
+    std::vector<VkExtensionProperties> list(count);
+    if (count) enumerate(nullptr, &count, list.data());
+    for (const VkExtensionProperties& e : list) {
+      portability |= std::strcmp(e.extensionName, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME) == 0;
+    }
+  }
+  static const char* const kPortability[] = {VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME};
+  VkApplicationInfo application{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+  application.apiVersion = VK_API_VERSION_1_3;
+  VkInstanceCreateInfo info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+  info.pApplicationInfo = &application;
+  if (portability) {
+    info.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+    info.enabledExtensionCount = 1;
+    info.ppEnabledExtensionNames = kPortability;
+  }
+  return create_instance(&info, nullptr, &instance);
+}
+
 // Whether the GPU Vulkan picks has graphics pipeline libraries with fast linking (D132), and an NVIDIA one when
 // `nvidia_only`; asked through the Vulkan loader before DiligentCore creates its device (an extension it does not have
 // would fail the device). `reason` says why not.
 bool PipelineLibrarySupported(bool nvidia_only, uint32_t chosen_vendor, uint32_t chosen_device, std::string& reason) {
-#ifdef _WIN32
-  HMODULE loader = LoadLibraryW(L"vulkan-1.dll");
-  if (!loader) {
+  if (!platform::VulkanProc("vkGetInstanceProcAddr")) {
     reason = "no Vulkan loader";
     return false;
   }
-  auto get = [&](const char* name) { return reinterpret_cast<void*>(GetProcAddress(loader, name)); };
+  auto get = [](const char* name) { return platform::VulkanProc(name); };
   auto create_instance = reinterpret_cast<PFN_vkCreateInstance>(get("vkCreateInstance"));
   auto destroy_instance = reinterpret_cast<PFN_vkDestroyInstance>(get("vkDestroyInstance"));
   auto enumerate_devices = reinterpret_cast<PFN_vkEnumeratePhysicalDevices>(get("vkEnumeratePhysicalDevices"));
@@ -100,12 +130,8 @@ bool PipelineLibrarySupported(bool nvidia_only, uint32_t chosen_vendor, uint32_t
     reason = "an old Vulkan loader";
     return false;
   }
-  VkApplicationInfo application{VK_STRUCTURE_TYPE_APPLICATION_INFO};
-  application.apiVersion = VK_API_VERSION_1_3;
-  VkInstanceCreateInfo info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
-  info.pApplicationInfo = &application;
   VkInstance instance = VK_NULL_HANDLE;
-  if (create_instance(&info, nullptr, &instance) != VK_SUCCESS) {
+  if (CreateProbeInstance(create_instance, instance) != VK_SUCCESS) {
     reason = "no Vulkan 1.3 instance";
     return false;
   }
@@ -156,20 +182,12 @@ bool PipelineLibrarySupported(bool nvidia_only, uint32_t chosen_vendor, uint32_t
   }
   destroy_instance(instance, nullptr);
   return supported;
-#else
-  (void)nvidia_only;
-  reason = "not on this system";
-  return false;
-#endif
 }
 
 // D190: whether the GPU Vulkan picks reports what happened when its device is lost (VK_EXT_device_fault with its
 // deviceFault feature), asked through the loader as PipelineLibrarySupported does.
 bool DeviceFaultSupported(uint32_t chosen_vendor, uint32_t chosen_device) {
-#ifdef _WIN32
-  HMODULE loader = LoadLibraryW(L"vulkan-1.dll");
-  if (!loader) return false;
-  auto get = [&](const char* name) { return reinterpret_cast<void*>(GetProcAddress(loader, name)); };
+  auto get = [](const char* name) { return platform::VulkanProc(name); };
   auto create_instance = reinterpret_cast<PFN_vkCreateInstance>(get("vkCreateInstance"));
   auto destroy_instance = reinterpret_cast<PFN_vkDestroyInstance>(get("vkDestroyInstance"));
   auto enumerate_devices = reinterpret_cast<PFN_vkEnumeratePhysicalDevices>(get("vkEnumeratePhysicalDevices"));
@@ -179,12 +197,8 @@ bool DeviceFaultSupported(uint32_t chosen_vendor, uint32_t chosen_device) {
   if (!create_instance || !destroy_instance || !enumerate_devices || !properties || !features2 || !extensions) {
     return false;
   }
-  VkApplicationInfo application{VK_STRUCTURE_TYPE_APPLICATION_INFO};
-  application.apiVersion = VK_API_VERSION_1_3;
-  VkInstanceCreateInfo info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
-  info.pApplicationInfo = &application;
   VkInstance instance = VK_NULL_HANDLE;
-  if (create_instance(&info, nullptr, &instance) != VK_SUCCESS) return false;
+  if (CreateProbeInstance(create_instance, instance) != VK_SUCCESS) return false;
   bool supported = false;
   uint32_t count = 0;
   enumerate_devices(instance, &count, nullptr);
@@ -213,11 +227,6 @@ bool DeviceFaultSupported(uint32_t chosen_vendor, uint32_t chosen_device) {
   }
   destroy_instance(instance, nullptr);
   return supported;
-#else
-  (void)chosen_vendor;
-  (void)chosen_device;
-  return false;
-#endif
 }
 
 // D181: the machine, for a player's log to answer what it ran on: the processor and memory (machine.h), the GPU's
@@ -226,19 +235,17 @@ bool DeviceFaultSupported(uint32_t chosen_vendor, uint32_t chosen_device) {
 // SNORM render targets).
 void LogMachine(VkPhysicalDevice physical) {
   REXLOG_INFO("[native_x_renderer] machine (D181): {}", machine::Describe());
-#ifdef _WIN32
-  HMODULE loader = GetModuleHandleW(L"vulkan-1.dll");
-  if (!loader || !physical) return;
+  if (!physical) return;
   auto get_properties =
-      reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(GetProcAddress(loader, "vkGetPhysicalDeviceProperties"));
+      reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(platform::VulkanProc("vkGetPhysicalDeviceProperties"));
   auto get_properties2 =
-      reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(GetProcAddress(loader, "vkGetPhysicalDeviceProperties2"));
+      reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(platform::VulkanProc("vkGetPhysicalDeviceProperties2"));
   auto get_memory = reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties>(
-      GetProcAddress(loader, "vkGetPhysicalDeviceMemoryProperties"));
+      platform::VulkanProc("vkGetPhysicalDeviceMemoryProperties"));
   auto get_features =
-      reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures>(GetProcAddress(loader, "vkGetPhysicalDeviceFeatures"));
+      reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures>(platform::VulkanProc("vkGetPhysicalDeviceFeatures"));
   auto get_format = reinterpret_cast<PFN_vkGetPhysicalDeviceFormatProperties>(
-      GetProcAddress(loader, "vkGetPhysicalDeviceFormatProperties"));
+      platform::VulkanProc("vkGetPhysicalDeviceFormatProperties"));
   if (!get_properties || !get_memory || !get_features || !get_format) return;
   VkPhysicalDeviceProperties properties{};
   get_properties(physical, &properties);
@@ -286,9 +293,6 @@ void LogMachine(VkPhysicalDevice physical) {
               limits.maxDescriptorSetUniformBuffersDynamic,
               features.sparseBinding && features.sparseResidencyBuffer ? "yes" : "no",
               target(VK_FORMAT_R16G16_SNORM), target(VK_FORMAT_R16G16B16A16_SNORM));
-#else
-  (void)physical;
-#endif
 }
 
 }  // namespace
@@ -442,12 +446,9 @@ bool Device::Create(void* native_window, bool half_precision, uint32_t compile_t
                 dynamic_rendering_ ? "dynamic rendering"
                 : GetSettings().dynamic_rendering.Get() ? "render passes: the device has no dynamic rendering"
                                                                    : "render passes (native_x_renderer_dynamic_rendering off)");
-#ifdef _WIN32
     // D134: the draws' viewports are kept within it (draw.cpp).
-    HMODULE loader = GetModuleHandleW(L"vulkan-1.dll");
-    auto get_properties = loader ? reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(
-                                       GetProcAddress(loader, "vkGetPhysicalDeviceProperties"))
-                                 : nullptr;
+    auto get_properties =
+        reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(platform::VulkanProc("vkGetPhysicalDeviceProperties"));
     if (vk && get_properties) {
       VkPhysicalDeviceProperties properties{};
       get_properties(vk->GetVkPhysicalDevice(), &properties);
@@ -457,7 +458,6 @@ bool Device::Create(void* native_window, bool half_precision, uint32_t compile_t
         }
       }
     }
-#endif
     REXLOG_INFO("[native_x_renderer] viewports up to {}x{} host pixels (D134)", max_viewport_[0], max_viewport_[1]);
     if (vk) LogMachine(vk->GetVkPhysicalDevice());
   }
@@ -474,6 +474,9 @@ bool Device::Create(void* native_window, bool half_precision, uint32_t compile_t
   swap_chain_desc.BufferCount = 3;
 #ifdef _WIN32
   Win32NativeWindow window{static_cast<HWND>(native_window)};
+#elif defined(__APPLE__)
+  // The game window's CAMetalLayer (driver.cpp); DiligentCore takes the view it backs and makes a Metal surface on it.
+  MacOSNativeWindow window{platform::ViewOfMetalLayer(native_window)};
 #else
   NativeWindow window{};
 #endif
@@ -491,29 +494,19 @@ bool Device::Create(void* native_window, bool half_precision, uint32_t compile_t
 }
 
 bool SampleRateShadingEnabled(IRenderDevice* device) {
-#ifdef _WIN32
   RefCntAutoPtr<IRenderDeviceVk> vk(device, IID_RenderDeviceVk);
-  HMODULE loader = GetModuleHandleW(L"vulkan-1.dll");
-  auto get_features = loader ? reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures>(
-                                   GetProcAddress(loader, "vkGetPhysicalDeviceFeatures"))
-                             : nullptr;
+  auto get_features =
+      reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures>(platform::VulkanProc("vkGetPhysicalDeviceFeatures"));
   if (!vk || !get_features) return false;
   VkPhysicalDeviceFeatures features{};
   get_features(vk->GetVkPhysicalDevice(), &features);
   return features.sampleRateShading == VK_TRUE;
-#else
-  (void)device;
-  return false;
-#endif
 }
 
 std::string Device::DriverIdentity() const {
-#ifdef _WIN32
   RefCntAutoPtr<IRenderDeviceVk> vk(device_, IID_RenderDeviceVk);
-  HMODULE loader = GetModuleHandleW(L"vulkan-1.dll");
-  auto get_properties = loader ? reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(
-                                     GetProcAddress(loader, "vkGetPhysicalDeviceProperties"))
-                               : nullptr;
+  auto get_properties =
+      reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(platform::VulkanProc("vkGetPhysicalDeviceProperties"));
   if (!vk || !get_properties) return {};
   VkPhysicalDeviceProperties properties{};
   get_properties(vk->GetVkPhysicalDevice(), &properties);
@@ -526,9 +519,6 @@ std::string Device::DriverIdentity() const {
     identity += text;
   }
   return identity;
-#else
-  return {};
-#endif
 }
 
 bool Device::SizeUnchanged() const {
@@ -538,6 +528,11 @@ bool Device::SizeUnchanged() const {
   const uint32_t width = uint32_t(rect.right - rect.left), height = uint32_t(rect.bottom - rect.top);
   const auto& desc = swap_chain_->GetDesc();
   return width && height && desc.Width == width && desc.Height == height;
+#elif defined(__APPLE__)
+  uint32_t width = 0, height = 0;
+  if (!platform::MetalLayerDrawableSize(window_, width, height)) return false;
+  const auto& desc = swap_chain_->GetDesc();
+  return desc.Width == width && desc.Height == height;
 #else
   return true;
 #endif
@@ -549,6 +544,9 @@ bool Device::UpdateSize() {
   RECT rect{};
   if (!GetClientRect(static_cast<HWND>(window_), &rect)) return false;
   uint32_t width = uint32_t(rect.right - rect.left), height = uint32_t(rect.bottom - rect.top);
+#elif defined(__APPLE__)
+  uint32_t width = 0, height = 0;
+  if (!platform::MetalLayerDrawableSize(window_, width, height)) return false;
 #else
   uint32_t width = swap_chain_->GetDesc().Width, height = swap_chain_->GetDesc().Height;
 #endif
@@ -559,16 +557,13 @@ bool Device::UpdateSize() {
 }
 
 void Device::ReportDeviceFault() {
-#ifdef _WIN32
   if (!device_fault_) {
     REXLOG_ERROR("[native_x_renderer] the device was created without VK_EXT_device_fault (the GPU or driver lacks it): "
                  "no report of what was lost (D190)");
     return;
   }
   RefCntAutoPtr<IRenderDeviceVk> vk(device_, IID_RenderDeviceVk);
-  HMODULE loader = GetModuleHandleW(L"vulkan-1.dll");
-  auto get_device_proc =
-      loader ? reinterpret_cast<PFN_vkGetDeviceProcAddr>(GetProcAddress(loader, "vkGetDeviceProcAddr")) : nullptr;
+  auto get_device_proc = reinterpret_cast<PFN_vkGetDeviceProcAddr>(platform::VulkanProc("vkGetDeviceProcAddr"));
   auto get_fault = vk && get_device_proc ? reinterpret_cast<PFN_vkGetDeviceFaultInfoEXT>(
                                                get_device_proc(vk->GetVkDevice(), "vkGetDeviceFaultInfoEXT"))
                                          : nullptr;
@@ -605,7 +600,6 @@ void Device::ReportDeviceFault() {
     REXLOG_ERROR("[native_x_renderer] device fault: vendor \"{}\", code {:#x}, data {:#x}", v.description,
                  v.vendorFaultCode, v.vendorFaultData);
   }
-#endif
 }
 
 Device::FenceState Device::GetFenceState() {
