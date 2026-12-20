@@ -346,13 +346,17 @@ void DrawPath::OpenStorage(const std::filesystem::path& storage) {
     std::ifstream file(pipeline_cache_path_, std::ios::binary);
     if (file) blob.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
   }
-  PipelineStateCacheCreateInfo cache_info;
-  cache_info.Desc.Name = "NativeXRenderer pipeline cache";
-  cache_info.Desc.Mode = PSO_CACHE_MODE_LOAD_STORE;
-  cache_info.pCacheData = blob.empty() ? nullptr : blob.data();
-  cache_info.CacheDataSize = uint32_t(blob.size());
-  render_device->CreatePipelineStateCache(cache_info, &pipeline_cache_);
-  if (pipeline_cache_) pipelines_->SetCache(pipeline_cache_);
+  // D-next-9: none where native_x_renderer.pipeline_cache is off (macOS: MoltenVK holds one lock over the whole cache while
+  // it compiles each pipeline, and Metal keeps its own cache of the compiled shaders).
+  if (GetSettings().pipeline_cache.Get()) {
+    PipelineStateCacheCreateInfo cache_info;
+    cache_info.Desc.Name = "NativeXRenderer pipeline cache";
+    cache_info.Desc.Mode = PSO_CACHE_MODE_LOAD_STORE;
+    cache_info.pCacheData = blob.empty() ? nullptr : blob.data();
+    cache_info.CacheDataSize = uint32_t(blob.size());
+    render_device->CreatePipelineStateCache(cache_info, &pipeline_cache_);
+    if (pipeline_cache_) pipelines_->SetCache(pipeline_cache_);
+  }
 
   // The shaders and pipelines of earlier runs: analyzed now, translated by the workers, and the pipelines
   // created as their shaders get ready (PrepareStored, every frame).

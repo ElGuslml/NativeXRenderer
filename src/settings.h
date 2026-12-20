@@ -74,6 +74,16 @@ class Settings final : public rex::SettingOwner {
               "For a game whose profile lists them (D143): a filter's sample offsets in a texture's texels follow "
                     "the texture's size on the host (a shadow map drawn larger by the shadow quality: its samples stay "
                     "neighbours, smooth edges); false = the game's offsets, which step over host texels");
+  // draw.cpp, tools.cpp
+#if defined(__APPLE__)
+  static constexpr bool kPipelineCacheDefault = false;
+#else
+  static constexpr bool kPipelineCacheDefault = true;
+#endif
+  REX_SETTING(bool, pipeline_cache, kPipelineCacheDefault,
+              "DiligentCore's pipeline cache, the driver's binaries of the pipelines compiled before (<title>.vkcache; "
+                    "read at startup, D-next-9). Off by default on macOS: MoltenVK locks the whole cache while it compiles "
+                    "each pipeline, and Metal keeps its own cache of the compiled shaders");
   // device.cpp, platform.cpp
   REX_SETTING(std::string, macos_driver, "moltenvk",
               "macOS: the Vulkan driver (read at startup, D-next-8): moltenvk (MoltenVK: half KosmicKrisp's GPU power with "
@@ -462,6 +472,7 @@ inline constexpr struct {
     {"native_x_renderer_scale_in_constants", "native_x_renderer.scale_in_constants"},
     {"native_x_renderer_no_contraction", "native_x_renderer.no_contraction"},
     {"native_x_renderer_macos_driver", "native_x_renderer.macos_driver"},
+    {"native_x_renderer_pipeline_cache", "native_x_renderer.pipeline_cache"},
     {"native_x_renderer_unwatch_rewritten", "native_x_renderer.unwatch_rewritten"},
     {"native_x_renderer_map_guest_memory", "native_x_renderer.map_guest_memory"},
     {"native_x_renderer_compare_unwatched", "native_x_renderer.compare_unwatched"},

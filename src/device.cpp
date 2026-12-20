@@ -314,6 +314,11 @@ bool Device::Create(void* native_window, bool half_precision, uint32_t compile_t
   if (const std::string driver = platform::ChooseVulkanDriver(GetSettings().macos_driver.Get()); !driver.empty()) {
     REXLOG_INFO("[native_x_renderer] Vulkan driver (D-next-8): {}", driver);
   }
+#if defined(__APPLE__)
+  // D-next-9: MoltenVK leaves Metal compiling a few shaders at once unless asked for more; the compile threads then waited
+  // on Metal's compiler. Kept if the user set it.
+  setenv("MVK_CONFIG_SHOULD_MAXIMIZE_CONCURRENT_COMPILATION", "1", 0);
+#endif
   IEngineFactoryVk* factory = GetEngineFactoryVk();
   if (!factory) {
     REXLOG_ERROR("[native_x_renderer] no DiligentCore Vulkan factory");

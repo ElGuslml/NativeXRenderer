@@ -7276,3 +7276,23 @@ choice.
 
 **Revisit if:** KosmicKrisp catches up (its GPU time in the song, its present path), or the app bundle carries one
 driver only.
+
+## D-next-9 — macOS: no DiligentCore pipeline cache, Metal's compiler at full concurrency, the list a bundle resource (2026-12-09, Gustavo)
+
+**Decision:** `native_x_renderer.pipeline_cache` (read at startup; false on macOS, true elsewhere) leaves out
+DiligentCore's pipeline cache (`<title>.vkcache`), in the game and in the tool mode `prepare_pipelines`. On macOS the
+device sets `MVK_CONFIG_SHOULD_MAXIMIZE_CONCURRENT_COMPILATION=1` before the instance (kept if the user set it). In a
+macOS `.app` the pipeline list is read from `Contents/Resources` (`ListPath`): codesign takes nothing but code in
+`Contents/MacOS`.
+
+**Why:** The Beatles: Rock Band's `.app` has no launcher, so it prepares the list itself at its first start (the
+game's side runs the tool mode and waits; a notice says so). With MoltenVK and Metal's caches cold, the 1,221 pipelines
+took 76 s: MoltenVK holds one lock over the whole Vulkan pipeline cache while it translates and compiles each pipeline,
+and leaves Metal compiling a few shaders at once. Battlefield 1943 Reborn's macOS port met both (their D-numbers of a
+separate copy). Metal keeps the compiled shaders in its own cache (`DARWIN_USER_CACHE_DIR/<bundle id>`), so nothing of
+the Vulkan cache is missed.
+
+**Result (MacBook Air M5, MoltenVK 1.4.2, the app's caches deleted):** 1,221 pipelines prepared in 76.0 -> 28-33 s
+(0 failed); the next starts create them in 0.6-1.0 s; the first song with 0 draws skipped (5 at the logos).
+
+**Revisit if:** MoltenVK compiles in parallel with a pipeline cache, or KosmicKrisp is the driver again.

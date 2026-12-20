@@ -81,7 +81,12 @@ std::filesystem::path StorageBase(const Profile& profile, const std::filesystem:
 }
 
 std::filesystem::path ListPath(const Profile& profile) {
-  return rex::platform::GetExecutableFolder() / std::format("{:08X}.pipelines.list", profile.title_id);
+  const std::string name = std::format("{:08X}.pipelines.list", profile.title_id);
+#if defined(__APPLE__)
+  // In a macOS .app the list is a resource: codesign takes nothing but code in Contents/MacOS.
+  if (rex::platform::IsPackagedApp()) return rex::platform::GetExecutableFolder().parent_path() / "Resources" / name;
+#endif
+  return rex::platform::GetExecutableFolder() / name;
 }
 
 std::filesystem::path With(std::filesystem::path base, const char* extension) {
@@ -206,7 +211,7 @@ int Prepare(const Profile& profile, const std::filesystem::path& game_data_root,
   pipeline_cache.Initialize(render_device, PipelineBuffers{}, device.pipeline_library());
   const std::filesystem::path vkcache = With(base, ".vkcache");
   RefCntAutoPtr<IPipelineStateCache> cache;
-  {
+  if (GetSettings().pipeline_cache.Get()) {  // D-next-9: none with native_x_renderer.pipeline_cache off (macOS)
     // Started empty (D132): the driver's cache only grows, and kept the pipelines of every earlier version (render passes
     // before D130, layouts before D131, the linked and the whole ones); made again here it holds what this version uses,
     // from the driver's own cache in about a second.

@@ -684,6 +684,8 @@ has the measurements).
 - [x] D-next-7: no NoContraction in the translated shaders on macOS (MoltenVK's GPU power in a song 9.1 -> 2.0 W;
       MoltenVK now half KosmicKrisp's; Battlefield 1943 Reborn's finding).
 - [x] D-next-8: MoltenVK the Vulkan driver on macOS (`native_x_renderer.macos_driver`).
+- [x] D-next-9: no DiligentCore pipeline cache on macOS, Metal at full concurrency, the list in the `.app`'s Resources
+      (the first preparation 76 -> 30 s).
 - [ ] The decisions for the macOS port itself written (the loader, the layer, the present mode and letterbox
       defaults the game sets).
 - [ ] The rest of the tile GPU's cost: depth and stencil stored only when read later; fewer breaks of the main view;
