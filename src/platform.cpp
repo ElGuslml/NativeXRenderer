@@ -64,15 +64,11 @@ void* Loader() {
 
 }  // namespace
 
-const char* PreloadVulkanLoader() {
 #if defined(__APPLE__)
-  static std::string loaded;
-  static bool done = false;
-  if (done) return loaded.c_str();
-  done = true;
-  for (const char* leaf : {"libvulkan.dylib", "libvulkan.1.dylib"}) {
-    if (dlopen(leaf, RTLD_NOW | RTLD_LOCAL | RTLD_NOLOAD)) return loaded.c_str();
-  }
+namespace {
+// Where a Vulkan loader and its drivers are looked for, in order: the SDK's variables, beside the executable or in its
+// bundle, /usr/local, Homebrew.
+std::vector<std::filesystem::path> VulkanRoots() {
   namespace fs = std::filesystem;
   std::vector<fs::path> roots;
   for (const char* variable : {"REX_VULKAN_SDK", "VULKAN_SDK"}) {
@@ -95,7 +91,22 @@ const char* PreloadVulkanLoader() {
   }
   roots.emplace_back("/usr/local");
   roots.emplace_back("/opt/homebrew");
-  for (const fs::path& root : roots) {
+  return roots;
+}
+}  // namespace
+#endif
+
+const char* PreloadVulkanLoader() {
+#if defined(__APPLE__)
+  static std::string loaded;
+  static bool done = false;
+  if (done) return loaded.c_str();
+  done = true;
+  for (const char* leaf : {"libvulkan.dylib", "libvulkan.1.dylib"}) {
+    if (dlopen(leaf, RTLD_NOW | RTLD_LOCAL | RTLD_NOLOAD)) return loaded.c_str();
+  }
+  namespace fs = std::filesystem;
+  for (const fs::path& root : VulkanRoots()) {
     for (const char* relative : {"lib/libvulkan.1.dylib", "Frameworks/libvulkan.1.dylib", "libvulkan.1.dylib"}) {
       const fs::path candidate = root / relative;
       std::error_code error;
@@ -108,6 +119,47 @@ const char* PreloadVulkanLoader() {
   }
   return loaded.c_str();
 #else
+  return "";
+#endif
+}
+
+std::string ChooseVulkanDriver(const std::string& driver) {
+#if defined(__APPLE__)
+  namespace fs = std::filesystem;
+  const char* file = driver == "moltenvk"      ? "MoltenVK_icd.json"
+                     : driver == "kosmickrisp" ? "libkosmickrisp_icd.json"
+                                               : nullptr;
+  // A manifest already named is the user's choice; a folder (the Vulkan SDK's setup-env.sh names its icd.d, every
+  // driver in it) only says where the drivers are: looked in first.
+  std::vector<fs::path> folders;
+  for (const char* variable : {"VK_DRIVER_FILES", "VK_ICD_FILENAMES"}) {
+    const char* value = std::getenv(variable);
+    if (!value || !*value) continue;
+    std::error_code error;
+    if (!fs::is_directory(value, error)) return std::string("the one ") + variable + " names (" + value + ")";
+    folders.emplace_back(value);
+  }
+  if (!file) return "the loader's choice";
+  auto choose = [](const fs::path& manifest) {
+    setenv("VK_DRIVER_FILES", manifest.c_str(), 1);
+    setenv("VK_ICD_FILENAMES", manifest.c_str(), 1);
+    return manifest.string();
+  };
+  for (const fs::path& folder : folders) {
+    std::error_code error;
+    if (fs::exists(folder / file, error)) return choose(folder / file);
+  }
+  for (const fs::path& root : VulkanRoots()) {
+    for (const char* folder : {"share/vulkan/icd.d", "icd.d", "vulkan/icd.d"}) {
+      const fs::path candidate = root / folder / file;
+      std::error_code error;
+      if (!fs::exists(candidate, error)) continue;
+      return choose(candidate);
+    }
+  }
+  return std::string("the loader's choice (") + file + " not found)";
+#else
+  (void)driver;
   return "";
 #endif
 }

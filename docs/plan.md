@@ -670,6 +670,29 @@ the decision log (Gustavo, 2026-12-08).
       Battlefield 1943 Reborn's copy).
 - [ ] CI: the library built on its own against the SDK each line pins.
 
+## Phase 9 — macOS on Apple Silicon
+
+The Beatles: Rock Band's macOS port (Gustavo, 2026-12-08): a MacBook Air M5 (fanless) at 60 FPS steady, full
+resolution, cool. On the library's `feat/macos` branch until Gustavo merges it (`TBRBRecomp/local_docs/19-macos-port.md`
+has the measurements).
+
+- [x] The library builds and runs on macOS: `platform.cpp` (the Vulkan loader found and preloaded by its full path,
+      thread names and priority, the window's CAMetalLayer), the swap chain on the layer, guest memory through the SDK's
+      `rex::memory`, DiligentCore's SuperResolution without DLSS. Both drivers draw a clean picture: MoltenVK 1.4.2 and
+      KosmicKrisp (LunarG's Mesa driver on Metal); KosmicKrisp half MoltenVK's GPU power in a song, 60 FPS steady.
+- [x] D-next-6: a whole target's clear in the next draw's render pass (render encoders 67 -> 60 a frame).
+- [x] D-next-7: no NoContraction in the translated shaders on macOS (MoltenVK's GPU power in a song 9.1 -> 2.0 W;
+      MoltenVK now half KosmicKrisp's; Battlefield 1943 Reborn's finding).
+- [x] D-next-8: MoltenVK the Vulkan driver on macOS (`native_x_renderer.macos_driver`).
+- [ ] The decisions for the macOS port itself written (the loader, the layer, the present mode and letterbox
+      defaults the game sets).
+- [ ] The rest of the tile GPU's cost: depth and stencil stored only when read later; fewer breaks of the main view;
+      the render scale with an upscaler (FSR1, MetalFX through VK_EXT_metal_objects on MoltenVK); SMAA's cost.
+- [ ] `scene_scale` (D174) in The Beatles: Rock Band: the scene blown out (its depth resolve before the upscale point).
+- [ ] The pass timer's timestamps around the uploads read garbage on KosmicKrisp.
+- [ ] The present's latency on macOS: MoltenVK 24 ms of present delay at 60 Hz with FIFO, "Direct" (KosmicKrisp 49 ms,
+      "Composited").
+
 ## Later
 
 Work left for after the planned phases.

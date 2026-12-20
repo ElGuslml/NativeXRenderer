@@ -74,6 +74,12 @@ class Settings final : public rex::SettingOwner {
               "For a game whose profile lists them (D143): a filter's sample offsets in a texture's texels follow "
                     "the texture's size on the host (a shadow map drawn larger by the shadow quality: its samples stay "
                     "neighbours, smooth edges); false = the game's offsets, which step over host texels");
+  // device.cpp, platform.cpp
+  REX_SETTING(std::string, macos_driver, "moltenvk",
+              "macOS: the Vulkan driver (read at startup, D-next-8): moltenvk (MoltenVK: half KosmicKrisp's GPU power with "
+                      "D-next-7, frames shown direct to the display), kosmickrisp (LunarG's Mesa driver on Metal) or loader "
+                      "(the Vulkan loader's choice). VK_DRIVER_FILES, when set, wins",
+              ::rex::Allowed{"moltenvk", "kosmickrisp", "loader"});
   // shaders.cpp
 #if defined(__APPLE__)
   static constexpr bool kNoContractionDefault = false;
@@ -455,6 +461,7 @@ inline constexpr struct {
     {"native_x_renderer_texel_offset_constants", "native_x_renderer.texel_offset_constants"},
     {"native_x_renderer_scale_in_constants", "native_x_renderer.scale_in_constants"},
     {"native_x_renderer_no_contraction", "native_x_renderer.no_contraction"},
+    {"native_x_renderer_macos_driver", "native_x_renderer.macos_driver"},
     {"native_x_renderer_unwatch_rewritten", "native_x_renderer.unwatch_rewritten"},
     {"native_x_renderer_map_guest_memory", "native_x_renderer.map_guest_memory"},
     {"native_x_renderer_compare_unwatched", "native_x_renderer.compare_unwatched"},

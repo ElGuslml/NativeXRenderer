@@ -308,6 +308,12 @@ bool Device::Create(void* native_window, bool half_precision, uint32_t compile_t
   window_ = native_window;
   // D197: NVIDIA's present method for this executable, before the Vulkan instance loads the driver.
   ApplyNvidiaPresentMethod(GetSettings().nvidia_present_method.Get());
+  if (const char* loader = platform::PreloadVulkanLoader(); *loader) {
+    REXLOG_INFO("[native_x_renderer] Vulkan loader {}", loader);
+  }
+  if (const std::string driver = platform::ChooseVulkanDriver(GetSettings().macos_driver.Get()); !driver.empty()) {
+    REXLOG_INFO("[native_x_renderer] Vulkan driver (D-next-8): {}", driver);
+  }
   IEngineFactoryVk* factory = GetEngineFactoryVk();
   if (!factory) {
     REXLOG_ERROR("[native_x_renderer] no DiligentCore Vulkan factory");

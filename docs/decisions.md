@@ -7258,3 +7258,21 @@ delay of 24 ms (KosmicKrisp: 49 ms).
 
 **Revisit if:** a game shows a difference from the console's rounding (z-fighting between passes, a value compared for
 equality); or SPIRV-Cross writes NoContraction operations inline.
+
+## D-next-8 — MoltenVK is the Vulkan driver on macOS (2026-12-09, Gustavo)
+
+**Decision:** before the Vulkan instance is created, `native_x_renderer.macos_driver` (read at startup: `moltenvk` by
+default, `kosmickrisp`, or `loader`) sets `VK_DRIVER_FILES` and `VK_ICD_FILENAMES` to that driver's manifest
+(`platform::ChooseVulkanDriver`), found in `share/vulkan/icd.d` under the places the loader is looked for (the SDK's
+variables, beside the executable or in its bundle, /usr/local, Homebrew). A variable that already names a manifest is
+the user's choice and is kept; one that names a folder (the Vulkan SDK's `setup-env.sh` names its `icd.d`, both drivers
+in it) is where the manifest is looked for first. The log says which driver was taken.
+
+**Why:** with D-next-7 MoltenVK takes half KosmicKrisp's GPU power in a song (2.0 against 4.3 W, the same 60 FPS and
+picture), and its frames go to the display directly (the Metal HUD: "Direct", 24 ms of present delay, against
+KosmicKrisp's "Composited", 49 ms). With both drivers installed the loader took whichever it found first. Only the
+library's device: the Xenos path, which MoltenVK draws with dashed 2D edges, is the SDK's own and keeps the loader's
+choice.
+
+**Revisit if:** KosmicKrisp catches up (its GPU time in the song, its present path), or the app bundle carries one
+driver only.
