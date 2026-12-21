@@ -7206,3 +7206,31 @@ across the display's blank, and D172 leaves a few unshown at each pass.
 6.26 ms frames, nothing waited for the GPU and no frame unshown after the loading. One earlier boot, the first after
 the build, waited for the GPU in every window (57 frames unshown); not seen again, its cause not known. The player's
 display not tried yet.
+
+## D-next-6 — The pipeline a graphics driver crashes on, in the log (2026-12-21, Gustavo)
+
+**Symptom:** a player's Radeon R9 290 (driver 22.6.1, its last; Vulkan 1.2.170): "Compiling shaders" ended before its
+end, and the game died as it started, 0xC0000005 in `amdvlk64.dll`. Four crash reports, two of the preparation (D129)
+and two of the game: the same address, the same 19 frames of the driver under our call and the same values in the
+registers. So not a race between DiligentCore's compile threads: the driver fails on what one pipeline, or a kind of
+them, holds. Nothing said which.
+
+**Decision:**
+- DiligentCore patch 0016 (`IRenderDeviceVk::SetCreateGraphicsPipelineCallback`): the application makes the device's
+  call of `vkCreateGraphicsPipelines`, given its arguments and the pipeline's name, on whatever thread compiles it.
+- `src/pipeline_crash.cpp` makes that call inside a structured exception handler (Windows) whose filter logs the
+  pipeline, how many were compiled before it and how many others were being compiled, and its fixed state, and lets the
+  exception go on: the crash report follows as before. Elsewhere it only makes the call.
+- A pipeline's name has its shaders' names (their hashes and modifications) and its targets' formats, so the pipeline
+  can be made again from the game's files on another machine.
+
+**Alternatives:** the crash reporter's own callback (one, the SDK's kernel holds it in the game); a file written before
+each call, which also outlives a process the driver ends by itself: for when the pipelines found are left out.
+
+**Not decided here:** leaving out such a pipeline, or changing what it holds, once it is known.
+
+**Results:** GH Warriors of Rock on the RTX 4070 Ti, a null read put inside the call for a test (taken out after): the log
+names the pipeline, its two shaders and its state, then the same crash report as before, the process ending with
+0xC0000005; with pipelines linked from parts (D132) and whole, as on the player's GPU. Without it, the preparation's 2,029
+pipelines, 0 failed, either way. The player's next log named it: an alpha-tested caster
+of a shadow map, the first pipeline of the list whose pixel shader kills.

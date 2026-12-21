@@ -5,6 +5,7 @@
 
 #include "machine.h"
 #include "nvidia_profile.h"
+#include "pipeline_crash.h"
 #include "queries.h"
 
 #include <rex/gpu/graphics_system.h>
@@ -430,7 +431,10 @@ bool Device::Create(void* native_window, bool half_precision, uint32_t compile_t
   {
     RefCntAutoPtr<IRenderDeviceVk> vk(device_, IID_RenderDeviceVk);
     DeviceFeaturesVk features_vk;
-    if (vk) vk->GetDeviceFeaturesVk(features_vk);
+    if (vk) {
+      vk->GetDeviceFeaturesVk(features_vk);
+      vk->SetCreateGraphicsPipelineCallback(CreateGraphicsPipelineLogged);  // D-next-6
+    }
     dynamic_rendering_ = features_vk.DynamicRendering == DEVICE_FEATURE_STATE_ENABLED;
     pipeline_library_ = library && dynamic_rendering_;
     if (library && !dynamic_rendering_) library_reason = "the device has no dynamic rendering (D130)";

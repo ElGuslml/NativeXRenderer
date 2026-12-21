@@ -137,6 +137,7 @@ add_library(native_x_renderer STATIC
     src/renderer.cpp
     src/commands.cpp
     src/device.cpp
+    src/pipeline_crash.cpp
     src/targets.cpp
     src/blit.cpp
     src/overlay.cpp

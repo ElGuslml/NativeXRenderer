@@ -68,6 +68,18 @@ bool HasPositionalNames(const IShader* shader) {
   return true;
 }
 
+// A pipeline's name: its number, its shaders' names (their hashes and modifications) and its targets' formats, which a
+// driver's crash is logged with (D-next-6). In a preparation the number follows the order the translations finish in.
+std::string PipelineName(const char* kind, size_t number, const PipelineState& s, IShader* pixel_shader) {
+  const IShader* pixel = pixel_shader ? pixel_shader : s.pixel_shader;
+  std::string name = std::string("NativeXRenderer ") + kind + " pipeline " + std::to_string(number) + " (";
+  name += s.vertex_shader->GetDesc().Name;
+  name += pixel ? std::string(", ") + pixel->GetDesc().Name : std::string(", no PS");
+  name += ", targets";
+  for (uint32_t i = 0; i < s.render_target_count; ++i) name += " " + std::to_string(s.rtv_formats[i]);
+  return name + ", depth " + std::to_string(s.dsv_format) + ")";
+}
+
 }  // namespace
 
 bool ResourceSignatureOn() { return GetSettings().resource_signature.Get(); }
@@ -251,8 +263,7 @@ Pipeline* PipelineCache::Get(const PipelineState& s, const rg::SPIRVShader& vert
   std::unique_ptr<Pipeline>& slot = pipelines_[s];
   internal::ScopedCreationTime time(time_);
 
-  std::string name = std::string(motion ? "NativeXRenderer motion pipeline " : "NativeXRenderer draw pipeline ") +
-                     std::to_string(pipelines_.size());
+  std::string name = PipelineName(motion ? "motion" : "draw", pipelines_.size(), s, nullptr);
   GraphicsPipelineStateCreateInfo create_info;
   std::vector<ShaderResourceVariableDesc> variables;
   IPipelineResourceSignature* signatures[1] = {};
@@ -378,7 +389,7 @@ bool PipelineCache::Ready(Pipeline& p) {
 RefCntAutoPtr<IPipelineState> PipelineCache::CreateVariant(const PipelineState& s, IShader* pixel_shader) {
   RefCntAutoPtr<IPipelineState> pso;
   internal::ScopedCreationTime time(time_);
-  std::string name = "NativeXRenderer specialized pipeline " + std::to_string(variant_count_ + 1);
+  std::string name = PipelineName("specialized", variant_count_ + 1, s, pixel_shader);
   GraphicsPipelineStateCreateInfo create_info;
   std::vector<ShaderResourceVariableDesc> variables;
   IPipelineResourceSignature* signatures[1] = {};
