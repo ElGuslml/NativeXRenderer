@@ -322,7 +322,7 @@ bool DrawPath::Initialize(Device& device, rg::RegisterFile& registers, ResolvedT
   buffers.fetch_constants = fetch_constants_buffer_;
   buffers.motion_constants = motion_constants_buffer_;
   pipelines_ = std::make_unique<PipelineCache>();
-  pipelines_->Initialize(render_device, buffers, device.pipeline_library());
+  pipelines_->Initialize(render_device, buffers, device.pipeline_library(), device.unoptimized_kills());
   if (!storage.empty()) OpenStorage(storage);
   const std::string& alpha_to_coverage = GetSettings().alpha_to_coverage.Get();
   alpha_to_coverage_blend_.msaa = alpha_to_coverage != "dither";

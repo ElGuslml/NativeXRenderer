@@ -59,6 +59,12 @@ class Settings final : public rex::SettingOwner {
                       "behind it, replaces it. auto = on an NVIDIA GPU (an AMD one lost its device with it in King Kong "
                       "Recompiled), on, off. Needs dynamic rendering (D130) and the resource signature (D131). Read at "
                       "startup", ::rex::Allowed{"auto", "on", "off"});
+  // device.cpp
+  REX_SETTING(std::string, unoptimized_kills, "auto",
+              "The pipelines whose pixel shader discards pixels compiled without the driver's optimization (D-next-7). "
+                      "auto = on AMD's own driver older than Vulkan 1.3 (22.6.1, the last for its GCN 1 to 3 GPUs), whose "
+                      "optimizer crashes on some of them; on, off. Read at startup",
+              ::rex::Allowed{"auto", "on", "off"});
   // draw.cpp
   REX_SETTING(i32, draw_log, 0,
               "Bring-up: log the first N draws NativeXRenderer processes (primitive, indices, shaders)");
@@ -434,6 +440,7 @@ inline constexpr struct {
     {"native_x_renderer_nvidia_present_method", "native_x_renderer.nvidia_present_method"},
     {"native_x_renderer_dynamic_rendering", "native_x_renderer.dynamic_rendering"},
     {"native_x_renderer_pipeline_library", "native_x_renderer.pipeline_library"},
+    {"native_x_renderer_unoptimized_kills", "native_x_renderer.unoptimized_kills"},
     {"native_x_renderer_draw_log", "native_x_renderer.draw_log"},
     {"native_x_renderer_alpha_to_coverage", "native_x_renderer.alpha_to_coverage"},
     {"native_x_renderer_texel_offset_constants", "native_x_renderer.texel_offset_constants"},

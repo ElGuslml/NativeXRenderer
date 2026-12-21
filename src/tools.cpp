@@ -203,7 +203,7 @@ int Prepare(const Profile& profile, const std::filesystem::path& game_data_root,
   ShaderCache shader_cache;
   if (!shader_cache.Initialize(render_device, RenderScale{}, true, translators)) return fail("no shader translator");
   PipelineCache pipeline_cache;
-  pipeline_cache.Initialize(render_device, PipelineBuffers{}, device.pipeline_library());
+  pipeline_cache.Initialize(render_device, PipelineBuffers{}, device.pipeline_library(), device.unoptimized_kills());
   const std::filesystem::path vkcache = With(base, ".vkcache");
   RefCntAutoPtr<IPipelineStateCache> cache;
   {

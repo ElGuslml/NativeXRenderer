@@ -71,7 +71,7 @@ alias of its new name. Each setting's full description is in [`src/settings.h`](
 removes the old path may remove its switch; that is noted in `CHANGELOG.md`. Set them for a test, not in a game's
 shipped configuration:
 
-`dynamic_rendering`, `pipeline_library`, `binding_cache`, `resource_signature`, `specialize`, `scale_in_constants`,
+`dynamic_rendering`, `pipeline_library`, `unoptimized_kills`, `binding_cache`, `resource_signature`, `specialize`, `scale_in_constants`,
 `lean_setters`, `unwatch_rewritten`, `map_guest_memory`, `compare_unwatched`, `memory_check_threads`,
 `packet_data_physical`, `upload_ahead`, `present_one_pass`.
 

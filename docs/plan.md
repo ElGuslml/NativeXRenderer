@@ -850,10 +850,13 @@ Work left for after the planned phases.
 - [x] No ambient occlusion on a view of cards (D191, 2026-12-04): a view whose depth only blended draws wrote (The
       Beatles: Rock Band's menu, its band as flat silhouettes writing depth over their rectangles) is left without it;
       the drummer's dark box gone, the songs' venues 600 of 600 as before. Left: cards inside a solid scene.
+- [x] AMD's last driver for GCN 1 to 3 (D-next-7, 2026-12-21): its optimizer crashes on pixel shaders that discard; those
+      pipelines are made without optimization there. Reproduced with AMD's compiler in its null device mode. The player's
+      card plays with it.
 - [x] The pipeline a driver crashes on, in the log (D-next-6, 2026-12-21): AMD's 22.6.1 on a Radeon R9 290 crashes inside
       vkCreateGraphicsPipelines, always at the same place; the log now names the pipeline, its shaders and its state just
       before the crash report (DiligentCore patch 0016). The player's log named a shadow
-      caster that kills pixels. Left: that kill made otherwise (the SDK's translator).
+      caster that kills pixels. See D-next-7.
 - [x] A lost device says why (D190, 2026-11-28): VK_EXT_device_fault where the GPU has it; the renderer's existing loss
       check logs the driver's description, faulting addresses and vendor codes. For The Beatles: Rock Band's one loss
       at a song's load, not reproduced in ten runs.
