@@ -1,0 +1,94 @@
+From: Gustavo Garcia <44309076+ElGuslml@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 04:30:00 -0600
+Subject: [PATCH] Vulkan: a graphics pipeline made without the driver's
+ optimization
+
+PSO_CREATE_FLAG_VK_DISABLE_OPTIMIZATION sets
+VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT for one pipeline. NativeXRenderer
+(its D-next-7) uses it for the pixel shaders AMD's last driver for its GCN 1 to
+3 GPUs crashes on as it optimizes them.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ Graphics/GraphicsEngine/interface/PipelineState.h         |  6 +++++-
+ Graphics/GraphicsEngineVulkan/src/PipelineStateVkImpl.cpp | 12 +++++++++---
+ 2 files changed, 14 insertions(+), 4 deletions(-)
+
+diff --git a/Graphics/GraphicsEngine/interface/PipelineState.h b/Graphics/GraphicsEngine/interface/PipelineState.h
+index ceb3a995a..906ace063 100644
+--- a/Graphics/GraphicsEngine/interface/PipelineState.h
++++ b/Graphics/GraphicsEngine/interface/PipelineState.h
+@@ -709,7 +709,11 @@ DILIGENT_TYPED_ENUM(PSO_CREATE_FLAGS, Uint32)
+     /// part cannot be made, the pipeline is made whole as without the flag.
+     PSO_CREATE_FLAG_VK_LINK_FROM_LIBRARIES            = 1u << 4u,
+ 
+-    PSO_CREATE_FLAG_LAST = PSO_CREATE_FLAG_VK_LINK_FROM_LIBRARIES
++    /// Vulkan (NativeXRenderer's patch): ask the driver not to optimize the graphics pipeline
++    /// (VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT), for one whose optimizer cannot take its shaders.
++    PSO_CREATE_FLAG_VK_DISABLE_OPTIMIZATION           = 1u << 5u,
++
++    PSO_CREATE_FLAG_LAST = PSO_CREATE_FLAG_VK_DISABLE_OPTIMIZATION
+ };
+ DEFINE_FLAG_ENUM_OPERATORS(PSO_CREATE_FLAGS);
+ 
+diff --git a/Graphics/GraphicsEngineVulkan/src/PipelineStateVkImpl.cpp b/Graphics/GraphicsEngineVulkan/src/PipelineStateVkImpl.cpp
+index 05e2d18bb..8a422cd95 100644
+--- a/Graphics/GraphicsEngineVulkan/src/PipelineStateVkImpl.cpp
++++ b/Graphics/GraphicsEngineVulkan/src/PipelineStateVkImpl.cpp
+@@ -251,7 +251,8 @@ void CreateGraphicsPipeline(RenderDeviceVkImpl*                           pDevic
+                             const GraphicsPipelineDesc&                   GraphicsPipeline,
+                             VulkanUtilities::PipelineWrapper&             Pipeline,
+                             RefCntAutoPtr<IRenderPass>&                   pRenderPass,
+-                            VkPipelineCache                               vkPSOCache)
++                            VkPipelineCache                               vkPSOCache,
++                            PSO_CREATE_FLAGS                              CreateFlags)
+ {
+     const VulkanUtilities::LogicalDevice&  LogicalDevice  = pDeviceVk->GetLogicalDevice();
+     const VulkanUtilities::PhysicalDevice& PhysicalDevice = pDeviceVk->GetPhysicalDevice();
+@@ -262,6 +263,9 @@ void CreateGraphicsPipeline(RenderDeviceVkImpl*                           pDevic
+ #ifdef DILIGENT_DEBUG
+     PipelineCI.flags = VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;
+ #endif
++    // NativeXRenderer's patch
++    if ((CreateFlags & PSO_CREATE_FLAG_VK_DISABLE_OPTIMIZATION) != 0)
++        PipelineCI.flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;
+ 
+     VkPipelineRenderingCreateInfoKHR PipelineRenderingCI{};
+     std::vector<VkFormat>            ColorAttachmentFormats;
+@@ -1131,6 +1135,7 @@ void PipelineStateVkImpl::InitializePipeline(const GraphicsPipelineStateCreateIn
+             std::vector<std::string>                          EntryPoints;
+             RefCntAutoPtr<IPipelineStateCache>                pCache;
+             VkPipelineCache                                   vkCache = VK_NULL_HANDLE;
++            PSO_CREATE_FLAGS                                  Flags   = PSO_CREATE_FLAG_NONE;
+         };
+         auto pData      = std::make_shared<WholePipelineData>();
+         pData->Stages   = std::move(vkShaderStages);
+@@ -1144,6 +1149,7 @@ void PipelineStateVkImpl::InitializePipeline(const GraphicsPipelineStateCreateIn
+         }
+         pData->pCache  = CreateInfo.pPSOCache;
+         pData->vkCache = vkSPOCache;
++        pData->Flags   = CreateInfo.Flags;
+         m_WholeTask    = EnqueueAsyncWork(
+             pThreadPool,
+             [this, pData](Uint32 ThreadId) {
+@@ -1151,7 +1157,7 @@ void PipelineStateVkImpl::InitializePipeline(const GraphicsPipelineStateCreateIn
+                 {
+                     VulkanUtilities::PipelineWrapper Whole;
+                     RefCntAutoPtr<IRenderPass>       pNoRenderPass;
+-                    CreateGraphicsPipeline(m_pDevice, pData->Stages, m_PipelineLayout, m_Desc, m_pGraphicsPipelineData->Desc, Whole, pNoRenderPass, pData->vkCache);
++                    CreateGraphicsPipeline(m_pDevice, pData->Stages, m_PipelineLayout, m_Desc, m_pGraphicsPipelineData->Desc, Whole, pNoRenderPass, pData->vkCache, pData->Flags);
+                     m_WholePipeline = std::move(Whole);
+                     m_WholeReady.store(true, std::memory_order_release);
+                 }
+@@ -1165,7 +1171,7 @@ void PipelineStateVkImpl::InitializePipeline(const GraphicsPipelineStateCreateIn
+     }
+     if ((CreateInfo.Flags & PSO_CREATE_FLAG_VK_LINK_FROM_LIBRARIES) != 0)
+         m_pDevice->CountPipelineLibraryStat(4);
+-    CreateGraphicsPipeline(m_pDevice, vkShaderStages, m_PipelineLayout, m_Desc, m_pGraphicsPipelineData->Desc, m_Pipeline, GetRenderPassPtr(), vkSPOCache);
++    CreateGraphicsPipeline(m_pDevice, vkShaderStages, m_PipelineLayout, m_Desc, m_pGraphicsPipelineData->Desc, m_Pipeline, GetRenderPassPtr(), vkSPOCache, CreateInfo.Flags);
+ }
+ 
+ bool PipelineStateVkImpl::LinkGraphicsPipeline(const std::vector<VkPipelineShaderStageCreateInfo>& vkShaderStages,
+-- 
+2.39.0.windows.2
+

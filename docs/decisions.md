@@ -7206,3 +7206,59 @@ across the display's blank, and D172 leaves a few unshown at each pass.
 6.26 ms frames, nothing waited for the GPU and no frame unshown after the loading. One earlier boot, the first after
 the build, waited for the GPU in every window (57 frames unshown); not seen again, its cause not known. The player's
 display not tried yet.
+
+## D-next-6 — The pipeline a graphics driver crashes on, in the log (2026-12-21, Gustavo)
+
+**Symptom:** a player's Radeon R9 290 (driver 22.6.1, its last; Vulkan 1.2.170): "Compiling shaders" ended before its
+end, and the game died as it started, 0xC0000005 in `amdvlk64.dll`. Four crash reports, two of the preparation (D129)
+and two of the game: the same address, the same 19 frames of the driver under our call and the same values in the
+registers. So not a race between DiligentCore's compile threads: the driver fails on what one pipeline, or a kind of
+them, holds. Nothing said which.
+
+**Decision:**
+- DiligentCore patch 0016 (`IRenderDeviceVk::SetCreateGraphicsPipelineCallback`): the application makes the device's
+  call of `vkCreateGraphicsPipelines`, given its arguments and the pipeline's name, on whatever thread compiles it.
+- `src/pipeline_crash.cpp` makes that call inside a structured exception handler (Windows) whose filter logs the
+  pipeline, how many were compiled before it and how many others were being compiled, and its fixed state, and lets the
+  exception go on: the crash report follows as before. Elsewhere it only makes the call.
+- A pipeline's name has its shaders' names (their hashes and modifications) and its targets' formats, so the pipeline
+  can be made again from the game's files on another machine.
+
+**Alternatives:** the crash reporter's own callback (one, the SDK's kernel holds it in the game); a file written before
+each call, which also outlives a process the driver ends by itself: for when the pipelines found are left out.
+
+**Not decided here:** leaving out such a pipeline, or changing what it holds, once it is known.
+
+**Results:** GH Warriors of Rock on the RTX 4070 Ti, a null read put inside the call for a test (taken out after): the log
+names the pipeline, its two shaders and its state, then the same crash report as before, the process ending with
+0xC0000005; with pipelines linked from parts (D132) and whole, as on the player's GPU. Without it, the preparation's 2,029
+pipelines, 0 failed, either way. The player's next log named it: an alpha-tested caster
+of a shadow map, the first pipeline of the list whose pixel shader kills.
+
+## D-next-7 — Pixel shaders that discard compiled without the driver's optimization on AMD's old driver (2026-12-21, Gustavo)
+
+**Symptom:** D-next-6's: AMD's 22.6.1 (Vulkan 1.2.170, the last for its GCN 1 to 3 GPUs) crashes inside
+`vkCreateGraphicsPipelines` on a Radeon R9 290, on an alpha-tested shadow caster.
+
+**Cause:** the driver's optimizer. Reproduced without the GPU: AMD's driver has a null device mode for offline compilation
+(`AMDVLK_NULL_GPU`), and Radeon GPU Analyzer 2.4.2 ships that driver's version (9.2.10.179). Given GH Warriors of Rock's
+2,040 pipelines for `HAWAII:gfx702`, 163 crash with the player's fault and register values, whatever they write and
+with whatever vertex shader: 21 pixel shaders, all of which discard pixels (five more that do compile). With
+`VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT` all 2,040 compile.
+
+**Decision:**
+- `native_x_renderer_unoptimized_kills` (`auto`, read at startup): the game pipelines whose pixel shader discards
+  (`Shader::DoesKillPixels`) are made without optimization, and have no specialized variants (D146: only the optimization makes one
+  faster). `auto`: AMD's own driver (`VK_DRIVER_ID_AMD_PROPRIETARY`) older than Vulkan 1.3. `on` and `off` for tests.
+- DiligentCore patch 0017: `PSO_CREATE_FLAG_VK_DISABLE_OPTIMIZATION`.
+
+**Alternatives:** the discard translated without `OpAny` (tried by the player: the same crash); other write masks or
+blending (crash too); a list of the 21 shaders (another game's, or a new one, would not be in it); leaving those pipelines out
+(the shadows of hair and fences lost).
+
+**Results:** a song's 2,309 pipelines (the list's 2,040, 253 specialized, 16 of the library's own), captured on the RTX 4070 Ti
+with the setting `on` and given to AMD's compiler for `HAWAII:gfx702` with their targets' formats: the player's crash 0 times,
+163 without the decision. The three SMAA passes crash there either way, at another address; the player's log shows two of them
+made on his GPU, so it is taken for the offline mode's. 168 pipelines without optimization; the song drawn as before, 0
+errors. On the RTX 4070 Ti `auto` is off. The player's Radeon R9 290: the game plays with
+NativeXRenderer, by the player's word (2026-12-21); no log nor frame rate from it.

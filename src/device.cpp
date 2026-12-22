@@ -5,6 +5,7 @@
 
 #include "machine.h"
 #include "nvidia_profile.h"
+#include "pipeline_crash.h"
 #include "queries.h"
 
 #include <rex/gpu/graphics_system.h>
@@ -430,7 +431,10 @@ bool Device::Create(void* native_window, bool half_precision, uint32_t compile_t
   {
     RefCntAutoPtr<IRenderDeviceVk> vk(device_, IID_RenderDeviceVk);
     DeviceFeaturesVk features_vk;
-    if (vk) vk->GetDeviceFeaturesVk(features_vk);
+    if (vk) {
+      vk->GetDeviceFeaturesVk(features_vk);
+      vk->SetCreateGraphicsPipelineCallback(CreateGraphicsPipelineLogged);  // D-next-6
+    }
     dynamic_rendering_ = features_vk.DynamicRendering == DEVICE_FEATURE_STATE_ENABLED;
     pipeline_library_ = library && dynamic_rendering_;
     if (library && !dynamic_rendering_) library_reason = "the device has no dynamic rendering (D130)";
@@ -456,8 +460,26 @@ bool Device::Create(void* native_window, bool half_precision, uint32_t compile_t
           max_viewport_[i] = properties.limits.maxViewportDimensions[i];
         }
       }
+      // D-next-7: AMD's own driver (not Mesa's, under Wine) before Vulkan 1.3.
+      auto get_properties2 = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(
+          GetProcAddress(loader, "vkGetPhysicalDeviceProperties2"));
+      bool amd_driver = properties.vendorID == 0x1002;
+      if (amd_driver && get_properties2 && properties.apiVersion >= VK_API_VERSION_1_2) {
+        VkPhysicalDeviceDriverProperties driver{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+        VkPhysicalDeviceProperties2 properties2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &driver};
+        get_properties2(vk->GetVkPhysicalDevice(), &properties2);
+        amd_driver = driver.driverID == VK_DRIVER_ID_AMD_PROPRIETARY;
+      }
+      unoptimized_kills_ = amd_driver && properties.apiVersion < VK_API_VERSION_1_3;
     }
 #endif
+    const std::string unoptimized_kills = GetSettings().unoptimized_kills.Get();
+    if (unoptimized_kills != "auto") unoptimized_kills_ = unoptimized_kills == "on";
+    if (unoptimized_kills_) {
+      REXLOG_INFO("[native_x_renderer] pipelines whose pixel shader discards pixels compiled without the driver's "
+                  "optimization (D-next-7): {}",
+                  unoptimized_kills == "auto" ? "AMD's driver older than Vulkan 1.3" : "native_x_renderer_unoptimized_kills on");
+    }
     REXLOG_INFO("[native_x_renderer] viewports up to {}x{} host pixels (D134)", max_viewport_[0], max_viewport_[1]);
     if (vk) LogMachine(vk->GetVkPhysicalDevice());
   }
