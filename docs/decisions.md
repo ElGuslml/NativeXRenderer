@@ -7262,3 +7262,16 @@ with the setting `on` and given to AMD's compiler for `HAWAII:gfx702` with their
 made on his GPU, so it is taken for the offline mode's. 168 pipelines without optimization; the song drawn as before, 0
 errors. On the RTX 4070 Ti `auto` is off. The player's Radeon R9 290: the game plays with
 NativeXRenderer, by the player's word (2026-12-21); no log nor frame rate from it.
+
+## D-next-8 — GPL 3.0 with additional terms instead of MIT (2026-12-22, Gustavo)
+
+**Context:** the MIT license lets the renderer go into closed projects, with only its notice.
+
+**Decision:** NativeXRenderer is GPL 3.0 only, with two section 7 terms (`ADDITIONAL-TERMS.md`): permission to combine
+it with a game's recompiled code and data and with NVIDIA DLSS and NGX, Steamworks, GameInput, DirectML and AMD's signed
+FidelityFX libraries; and an attribution that derived works keep. The goal is that whoever shares it does so in an open
+source project. The vendored third-party code keeps its licenses; versions published before stay MIT
+(`licenses/MIT-before-gpl.txt`).
+
+**Alternatives:** MPL 2.0 (closed games could use it, publishing only their changes to its files); Apache 2.0 with a
+`NOTICE` (credit only).

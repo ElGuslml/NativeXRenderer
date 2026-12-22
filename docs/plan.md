@@ -1114,6 +1114,11 @@ requests 6.9 % (their lock, `VirtualProtect` for uploaded pages); `ApplyRecord` 
 | SDK presenter and ImGui overlay versus a second swap chain. | Overlay missing, or present conflicts. | Decide in Phase 2, step 4. The overlay can stay on the Xenos path at first. |
 | Parity long tail. | Phase 3 takes longer than estimated. | The Xenos path stays as the fallback, and Native stays optional until parity is reached. |
 
+## License
+
+GPL 3.0 only with additional terms since 2026-12-22 (D-next-8). A new third-party component needs a license compatible
+with it, or a place in `ADDITIONAL-TERMS.md`.
+
 ## Keeping in sync
 
 - **POTCAWE fixes:** `git fetch potcawe`, then merge `potcawe/main` (or the branch that has the fix). Game
