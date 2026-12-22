@@ -33,6 +33,12 @@ class Settings final : public rex::SettingOwner {
                       "\"mailbox\" = MAILBOX, else FIFO; \"immediate\" = IMMEDIATE (tearing, or a variable refresh "
                       "rate display following the game), else MAILBOX. FIFO where the driver offers none of them");
   // device.cpp
+  REX_SETTING(i32, swap_chain_images, 3,
+              "The swap chain's images (2 or 3; D-next-13). With V-Sync each frame waits for the ones before it to be "
+                    "shown: 3 lets the GPU work a frame further ahead (fewer missed refreshes when a frame is slow), 2 "
+                    "shows each frame up to a refresh sooner (less latency between a frame's end and the screen)",
+              ::rex::kInitOnly);
+  // device.cpp
   REX_SETTING(std::string, window_present_mode, "vsync",
               "With V-Sync (native_x_renderer_present_mode \"vsync\") in a window that does not cover its "
                       "display (D182): \"vsync\" = FIFO as everywhere else; \"mailbox\" or \"immediate\" = that "
@@ -468,6 +474,7 @@ inline constexpr struct {
 } kSettingAliases[] = {
     {"native_x_renderer", "native_x_renderer.enabled"},
     {"native_x_renderer_present_mode", "native_x_renderer.present_mode"},
+    {"native_x_renderer_swap_chain_images", "native_x_renderer.swap_chain_images"},
     {"native_x_renderer_window_present_mode", "native_x_renderer.window_present_mode"},
     {"native_x_renderer_nvidia_present_method", "native_x_renderer.nvidia_present_method"},
     {"native_x_renderer_dynamic_rendering", "native_x_renderer.dynamic_rendering"},

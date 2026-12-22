@@ -7312,3 +7312,48 @@ frame interval at the 99th percentile 19.8 ms in every 10 s window, the 1 % low 
 it 16.75 ms, 59.7 and 50.0.
 
 **Revisit if:** a macOS display queue that does hold an extra frame (another driver, a variable refresh display).
+
+## D-next-11 — A spin's pause on ARM is ISB (2026-12-20, Gustavo)
+
+**Decision:** `Pause()` (`commands.cpp`, the spins of the renderer's and the record thread's waits) is `isb` on ARM
+(`__builtin_arm_isb(15)`), as `_mm_pause()` on x86; `std::this_thread::yield()` stays for anything else.
+
+**Why:** on Apple Silicon `std::this_thread::yield()` is `sched_yield`, a system call of about 116 ns, and ARM's
+`yield` instruction is a 0.2 ns no-op (a spin with it is a busy loop at full speed). `isb` waits about 8 ns, a short
+pause as x86's PAUSE is (~35 ns). Time Profiler in GH Warriors of Rock's song on a MacBook Air M5: the renderer's
+thread spent 96 ms of 8 s in `swtch_pri`, its spin's yields (1.2 % of a core).
+
+**Result:** that time gone from the renderer's thread's profile; the game's own spins (`ghwor::SpinPause`) changed the
+same way at the same time, so no figure of this change alone.
+
+**Revisit if:** a CPU where `isb` is slow, or a spin that needs to give its core away (then a sleep, not a yield).
+
+## D-next-12 — The letterboxed present in one pass (2026-12-20, Gustavo)
+
+**Decision:** `ComposePicture` draws the display ramp straight into the swap chain's image at an offset (`DisplayGamma::
+ApplyInto`'s `x`, `y`) when the picture is as large as the window in one dimension and not larger in the other, with no
+scaling (`present_one_pass`, D163's switch). The bars are the window's clear, the pass's load action (D-next-6).
+
+**Why:** D163's one pass covered only a picture the window's size. A 16:9 picture on a 16:10 panel (a MacBook's at 2x,
+`fill_screen` false) went the long way: the ramp into a texture, then a copy of it into the window's centre.
+
+**Result (GH Warriors of Rock, MacBook Air M5, 2560x1440 in a 2560x1664 window, a song):** the present 0.79 -> 0.48 ms a
+frame of GPU.
+
+**Revisit if:** the bars need something other than black.
+
+## D-next-13 — The swap chain's images as a setting (2026-12-20, Gustavo)
+
+**Decision:** `native_x_renderer.swap_chain_images` (2 or 3, default 3, read at startup; logged as "swap chain: N
+images") sets the swap chain's `BufferCount`.
+
+**Why:** Gustavo saw 27 ms of present delay in a song on macOS (Metal HUD, MoltenVK, FIFO, 60 Hz): with V-Sync each frame
+waits behind the images queued before it, and two images would show it up to a refresh sooner.
+
+**Result (GH Warriors of Rock, MacBook Air M5, his play):** with 2 the game ran at 30 FPS where it holds 60 with 3 (probably
+the GPU left with no frame queued while the last one waits for the display: this game's GPU frame is ~12 ms of
+16.7, not measured with 2). The default stays 3; the setting is for a GPU with room. With the record thread off (D154) the present delay was
+22 ms.
+
+**Revisit if:** the present's latency is worked on (`vkWaitForPresentKHR` pacing, a frame started later), where 2 may
+fit.

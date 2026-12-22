@@ -482,7 +482,8 @@ bool Device::Create(void* native_window, bool half_precision, uint32_t compile_t
   // on the way out.
   swap_chain_desc.ColorBufferFormat = TEX_FORMAT_RGBA8_UNORM;
   swap_chain_desc.DepthBufferFormat = TEX_FORMAT_UNKNOWN;
-  swap_chain_desc.BufferCount = 3;
+  // D-next-13: 3 by default; 2 shows each frame up to a refresh sooner with V-Sync.
+  swap_chain_desc.BufferCount = Uint32(std::clamp(GetSettings().swap_chain_images.Get(), 2, 3));
 #ifdef _WIN32
   Win32NativeWindow window{static_cast<HWND>(native_window)};
 #elif defined(__APPLE__)
@@ -496,6 +497,9 @@ bool Device::Create(void* native_window, bool half_precision, uint32_t compile_t
     REXLOG_ERROR("[native_x_renderer] could not create the swap chain on the game window");
     return false;
   }
+
+  REXLOG_INFO("[native_x_renderer] swap chain: {} images (native_x_renderer_swap_chain_images {}, D-next-13)",
+              swap_chain_->GetDesc().BufferCount, GetSettings().swap_chain_images.Get());
 
   const auto& adapter = device_->GetAdapterInfo();
   const auto& desc = swap_chain_->GetDesc();

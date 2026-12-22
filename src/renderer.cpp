@@ -2231,6 +2231,24 @@ void ComposePicture(ITextureView* srv, uint32_t width, uint32_t height, uint32_t
     g_present_area[3] = int32_t(height);
     return;
   }
+  // D-next-12: the picture as large as the window in one dimension and not larger in the other (bars and no scaling:
+  // a 16:9 picture on macOS's 16:10 panel at 2x), the ramp straight into its place too. The bars come from the window's
+  // clear, which D-next-6 makes the pass's load action: one pass instead of the ramp into a texture and a copy of it.
+  if (srv && width <= window.Width && height <= window.Height &&
+      (width == window.Width || height == window.Height) && !g_scaling.active() &&
+      GetSettings().present_one_pass.Get()) {
+    const int32_t x = int32_t((window.Width - width) / 2), y = int32_t((window.Height - height) / 2);
+    const float black[4] = {0, 0, 0, 1};
+    context->SetRenderTargets(1, &target, nullptr, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+    context->ClearRenderTarget(target, black, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+    if (g_gamma.ApplyInto(context, g_blit, srv, width, height, format, swizzle, target, x, y)) {
+      g_present_area[0] = x;
+      g_present_area[1] = y;
+      g_present_area[2] = int32_t(width);
+      g_present_area[3] = int32_t(height);
+      return;
+    }
+  }
   Blitter::Options options;
   ITextureView* source = nullptr;
   bool gamma_applied = false;

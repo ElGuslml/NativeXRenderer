@@ -687,6 +687,10 @@ has the measurements).
 - [x] D-next-9: no DiligentCore pipeline cache on macOS, Metal at full concurrency, the list in the `.app`'s Resources
       (the first preparation 76 -> 30 s).
 - [x] D-next-10: no display queue drain (D172) on macOS (GH Warriors of Rock's stutters with the record thread).
+- [x] D-next-11: a spin's pause is `isb` on ARM (`sched_yield` was 1.2 % of a core of the renderer's thread).
+- [x] D-next-12: the letterboxed present in one pass (0.79 -> 0.48 ms a frame of GPU on a 16:10 panel).
+- [x] D-next-13: `native_x_renderer.swap_chain_images` (2 or 3, default 3; 2 halved GH Warriors of Rock's frame rate
+      on a MacBook Air M5).
 - [ ] The decisions for the macOS port itself written (the loader, the layer, the present mode and letterbox
       defaults the game sets).
 - [ ] The rest of the tile GPU's cost: depth and stencil stored only when read later; fewer breaks of the main view;
@@ -694,7 +698,8 @@ has the measurements).
 - [ ] `scene_scale` (D174) in The Beatles: Rock Band: the scene blown out (its depth resolve before the upscale point).
 - [ ] The pass timer's timestamps around the uploads read garbage on KosmicKrisp.
 - [ ] The present's latency on macOS: MoltenVK 24 ms of present delay at 60 Hz with FIFO, "Direct" (KosmicKrisp 49 ms,
-      "Composited").
+      "Composited"). GH Warriors of Rock: 27 ms in a song, 22 ms with the record thread off; two
+      swap chain images (D-next-13) halved its frame rate.
 
 ## Later
 
