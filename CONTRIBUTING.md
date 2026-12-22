@@ -76,8 +76,8 @@ If your project keeps a copy of this repository with its own changes, please:
 
 ## License
 
-NativeXRenderer is under the [MIT license](LICENSE). By sending a pull request you agree that your contribution is
-released under it.
+NativeXRenderer is under [GPL 3.0](LICENSE) with [additional terms](ADDITIONAL-TERMS.md). By sending a pull request you
+agree that your contribution is released under them.
 
 ## Releases (maintainers)
 

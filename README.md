@@ -2,7 +2,7 @@
 
 <p align="center">
   <a href="https://github.com/ElGuslml/NativeXRenderer/tags"><img alt="Version" src="https://img.shields.io/github/v/tag/ElGuslml/NativeXRenderer?sort=semver&label=version&style=for-the-badge"></a>
-  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue?style=for-the-badge"></a>
+  <a href="LICENSE"><img alt="License: GPL 3.0" src="https://img.shields.io/badge/license-GPL--3.0-blue?style=for-the-badge"></a>
   <a href="https://discord.gg/XQtM5TmNs8"><img alt="Discord: join the server" src="https://img.shields.io/badge/Discord-Join%20the%20server-5865F2?style=for-the-badge&logo=discord&logoColor=white"></a>
   <a href="https://ko-fi.com/elguslml"><img alt="Ko-fi: support me" src="https://img.shields.io/badge/Ko--fi-Support%20me-FF5E5B?style=for-the-badge&logo=kofi&logoColor=white"></a>
 </p>
@@ -290,7 +290,9 @@ shaped this one. No code was taken from either project. Full credits are in [`do
 
 ## License
 
-NativeXRenderer's own code is under the MIT license ([`LICENSE`](LICENSE)), copyright Gustavo Garcia
-([@ElGuslml](https://github.com/ElGuslml)). DiligentCore, NVIDIA DLSS, SMAA, AMD FSR 1,
+NativeXRenderer's own code is under the GNU General Public License version 3 only ([`LICENSE`](LICENSE)), copyright
+Gustavo Garcia ([@ElGuslml](https://github.com/ElGuslml)) and contributors, with
+[two additional terms](ADDITIONAL-TERMS.md). A game you share that includes it has to be open source under GPL 3.0.
+Versions published before this change were released under the [MIT license](licenses/MIT-before-gpl.txt). DiligentCore, NVIDIA DLSS, SMAA, AMD FSR 1,
 CAS and FidelityFX (FSR 3.1), NVIDIA Image Scaling, XeGTAO and the parts of the ReXGlue SDK it compiles keep their own
 licenses: see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
