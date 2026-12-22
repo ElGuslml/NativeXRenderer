@@ -371,7 +371,8 @@ struct FrameStats {
 
 // GPU time per frame: a duration query around each frame's commands (from one Present to the next), read
 // when the query is reused, kQueries frames later. A query not finished by then is counted as late: the
-// GPU is more than kQueries frames behind the CPU.
+// GPU is more than kQueries frames behind the CPU. A frame submitted in parts (D-next-14) has a query for each: a
+// query cannot span two command buffers.
 class FrameTimer {
  public:
   void Initialize(IRenderDevice* device) {
@@ -391,8 +392,14 @@ class FrameTimer {
       QueryDataDuration data;
       // Begin and End may run on the record thread (D154), Take on the renderer's.
       std::lock_guard<std::mutex> lock(mutex_);
-      if (queries_[index_]->GetData(&data, sizeof(data), true) && data.Frequency) {
-        double ms = double(data.Duration) * 1000.0 / double(data.Frequency);
+      if (!queries_[index_]->GetData(&data, sizeof(data), true) || !data.Frequency) {
+        parts_ms_ = -1.0;  // the frame is late, whatever its other parts say
+      } else if (parts_ms_ >= 0.0) {
+        parts_ms_ += double(data.Duration) * 1000.0 / double(data.Frequency);
+      }
+      if (!last_part_[index_]) {
+        // the frame's next part is in the next query
+      } else if (const double ms = std::exchange(parts_ms_, 0.0); ms >= 0.0) {
         total_ms_ += ms;
         max_ms_ = std::max(max_ms_, ms);
         ++frames_;
@@ -405,8 +412,10 @@ class FrameTimer {
     context->BeginQuery(queries_[index_]);
     active_ = true;
   }
-  void End(IDeviceContext* context) {
+  // `more`: the frame goes on in another part.
+  void End(IDeviceContext* context, bool more = false) {
     if (!active_) return;
+    last_part_[index_] = !more;
     context->EndQuery(queries_[index_]);
     pending_[index_] = true;
     index_ = (index_ + 1) % kQueries;
@@ -431,9 +440,11 @@ class FrameTimer {
   }
 
  private:
-  static constexpr uint32_t kQueries = 32;
+  static constexpr uint32_t kQueries = 64;
   std::array<RefCntAutoPtr<IQuery>, kQueries> queries_;
   std::array<bool, kQueries> pending_{};
+  std::array<bool, kQueries> last_part_{};
+  double parts_ms_ = 0;  // the frame being read, its parts so far; -1: one of them was not finished
   uint32_t index_ = 0;
   bool enabled_ = false, active_ = false;
   double total_ms_ = 0, max_ms_ = 0, recent_ms_ = 0;
@@ -2308,6 +2319,18 @@ void PresentFrontBuffer(const Command& c, ITextureView* back_buffer) {
   }
 }
 
+// D-next-14: the frame's drawing submitted before the window's image is asked for (native_x_renderer_submit_before_present),
+// where the picture is about to be composed. With one submission a frame, whatever the driver makes it wait for before
+// the composition holds the frame's whole drawing: MoltenVK takes the display's image as it encodes the submission, and
+// with V-Sync that is a refresh after the frame was recorded. DiligentCore resets the command buffer's bindings: the
+// composition binds its own, and the draw path was told (TargetsChanged) before the Present.
+void SubmitBeforePresent(IDeviceContext* context) {
+  if (!GetSettings().submit_before_present.Get()) return;
+  g_timer.End(context, true);
+  context->Flush();
+  g_timer.Begin(context);
+}
+
 // Shows the composed frame: the swap chain's Present, the frame fence, the pacing. Present ends DiligentCore's
 // command buffer: the draw path binds its state again (D86: this may come between the next frame's draws).
 // `on_record_thread`: run by Present's operation (D154), the renderer's thread having counted the Present
@@ -2574,6 +2597,7 @@ void ExecutePresent(const Command& c) {
         FinishPresent(true, false);
         return;
       }
+      SubmitBeforePresent(g_device->context());
       const auto& desc = g_device->swap_chain()->GetDesc();
       ITextureView* target = g_device->swap_chain()->GetCurrentBackBufferRTV();
       g_present_area[0] = g_present_area[1] = 0;
@@ -2624,6 +2648,7 @@ void ExecutePresentSynced(const Command& c) {
   // Frame generation (D123); not with the guest's swaps (D86) for now.
   if (g_frame_generation && !with_swap && PresentWithGeneratedFrame(c)) return;
   FrameImage* image = with_swap ? NextFrameImage() : nullptr;
+  if (!image) SubmitBeforePresent(g_device->context());
   ITextureView* target = image ? image->rtv : g_device->swap_chain()->GetCurrentBackBufferRTV();
   if (g_passes.enabled()) g_passes.Mark(g_device->context_keeping_clears(), g_passes.Key(PassTimer::kPresent));
   PresentFrontBuffer(c, target);
@@ -3717,6 +3742,13 @@ void ExecuteFrameEnd(const Command& c) {
     if (threaded != g_device->queue().threaded()) {
       g_device->queue().SetThreaded(threaded);
       REXLOG_INFO("[native_x_renderer] record thread (D154): {}", threaded ? "on" : "off");
+    }
+    const bool early = GetSettings().submit_before_present.Get();
+    static int logged_early = -1;
+    if (int(early) != logged_early) {
+      logged_early = int(early);
+      REXLOG_INFO("[native_x_renderer] a frame's drawing (D-next-14): {}",
+                  early ? "submitted before the window's image is asked for" : "submitted at Present");
     }
     const bool drain = threaded && GetSettings().display_queue_drain.Get();
     if (drain != g_display_drain_on.load(std::memory_order_relaxed)) {

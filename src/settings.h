@@ -382,6 +382,17 @@ class Settings final : public rex::SettingOwner {
                     "it brought (D172); false: never. Off by default on macOS (D-next-10): MoltenVK's queue is not that deep, "
                     "and the frames it left out were the stutters");
   // renderer.cpp
+#if defined(__APPLE__)
+  static constexpr bool kSubmitBeforePresentDefault = true;
+#else
+  static constexpr bool kSubmitBeforePresentDefault = false;
+#endif
+  REX_SETTING(bool, submit_before_present, kSubmitBeforePresentDefault,
+              "A frame's drawing is given to the GPU on its own as soon as it is recorded, before the window's image "
+                    "is asked for, and only the last pass (the picture into the window) waits for the display (D-next-14). "
+                    "On by default on macOS, where MoltenVK holds the whole submission until the display frees an image: "
+                    "the GPU began each frame a refresh late. false: one submission a frame, at Present");
+  // renderer.cpp
   REX_SETTING(i32, record_delay, 0,
               "Testing the record stage (record_queue.h): the DiligentCore calls the renderer has turned into "
                      "operations run every this many commands instead of at once, on the same thread; 0: at once");
@@ -539,6 +550,7 @@ inline constexpr struct {
     {"native_x_renderer_resolved_memory_mb", "native_x_renderer.resolved_memory_mb"},
     {"native_x_renderer_record_thread", "native_x_renderer.record_thread"},
     {"native_x_renderer_display_queue_drain", "native_x_renderer.display_queue_drain"},
+    {"native_x_renderer_submit_before_present", "native_x_renderer.submit_before_present"},
     {"native_x_renderer_record_delay", "native_x_renderer.record_delay"},
     {"native_x_renderer_upload_ahead", "native_x_renderer.upload_ahead"},
     {"native_x_renderer_present_one_pass", "native_x_renderer.present_one_pass"},

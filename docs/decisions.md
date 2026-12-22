@@ -7357,3 +7357,29 @@ the GPU left with no frame queued while the last one waits for the display: this
 
 **Revisit if:** the present's latency is worked on (`vkWaitForPresentKHR` pacing, a frame started later), where 2 may
 fit.
+
+## D-next-14 — A frame's drawing submitted before the window's image is asked for (2026-12-22, Gustavo)
+
+**Decision:** `native_x_renderer.submit_before_present` (on by default on macOS, off elsewhere): Present's operation
+flushes DiligentCore's context before `GetCurrentBackBufferRTV`, so a frame goes to the GPU in two submissions: its
+drawing, as soon as it is recorded, and the composition into the window's image, which alone waits for the display. The
+frame's GPU time is the sum of a duration query for each (a query cannot span two command buffers).
+
+**Why:** a frame was one submission, made at Present. MoltenVK takes the `CAMetalDrawable` while it encodes that
+submission, and with V-Sync it waits there for the display to free one. A temporary probe in GH Warriors of Rock
+(Serpent's Stronghold, MacBook Air M5, the 3D scene over two frames, D159): the record thread sat about 16 ms in
+Present, the GPU idle for 8.6 ms (median) before each heavy frame with its whole work recorded and waiting. A heavy and
+a light frame took ~30.5 ms of the 33.3 there are, so any start that late made the pair miss a refresh.
+
+**Result (GH Warriors of Rock, MacBook Air M5, MoltenVK 1.4.2, FIFO, 3 images, 60 Hz):**
+- The probed stretch: 50 late frames of 3,137 -> 0 of 3,190; the GPU's idle time before a heavy frame 8.6 -> 2.0 ms;
+  from the frame's capture to its drawing done 40.7 -> 29.4 ms.
+- The 13 venues, 3,000 frames each: 31 late frames -> 4, in two single frames of 49 and 84 ms: the first another
+  program's burst on eight cores, the second at a song's start, there before too. A whole song (11,658 frames, the chip warm): 0.
+- Chip power the same: this moves the work, it does not reduce it.
+- `swap_chain_images = 2` (D-next-13) no longer halves the frame rate, but still misses 101 of 3,000: 3 stays.
+
+**Not measured:** Windows and Linux, where the acquire is a semaphore on the GPU and not a wait in the submission: off.
+Frame generation's Present (D123) and a Present with the guest's swaps (D86) keep their one submission.
+
+**Revisit if:** the present's latency is worked on, or MoltenVK takes the drawable later.

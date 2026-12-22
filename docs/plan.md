@@ -691,6 +691,9 @@ has the measurements).
 - [x] D-next-12: the letterboxed present in one pass (0.79 -> 0.48 ms a frame of GPU on a 16:10 panel).
 - [x] D-next-13: `native_x_renderer.swap_chain_images` (2 or 3, default 3; 2 halved GH Warriors of Rock's frame rate
       on a MacBook Air M5).
+- [x] D-next-14: a frame's drawing submitted before the window's image is asked for
+      (`native_x_renderer.submit_before_present`, on on macOS): GH Warriors of Rock's late frames in 13 venues 31 -> 4 of
+      39,000.
 - [ ] The decisions for the macOS port itself written (the loader, the layer, the present mode and letterbox
       defaults the game sets).
 - [ ] The rest of the tile GPU's cost: depth and stencil stored only when read later; fewer breaks of the main view;
@@ -699,7 +702,7 @@ has the measurements).
 - [ ] The pass timer's timestamps around the uploads read garbage on KosmicKrisp.
 - [ ] The present's latency on macOS: MoltenVK 24 ms of present delay at 60 Hz with FIFO, "Direct" (KosmicKrisp 49 ms,
       "Composited"). GH Warriors of Rock: 27 ms in a song, 22 ms with the record thread off; two
-      swap chain images (D-next-13) halved its frame rate.
+      swap chain images (D-next-13) halved its frame rate, and with D-next-14 still miss 101 of 3,000 frames.
 
 ## Later
 
