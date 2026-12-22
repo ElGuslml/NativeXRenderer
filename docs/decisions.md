@@ -7383,3 +7383,17 @@ a light frame took ~30.5 ms of the 33.3 there are, so any start that late made t
 Frame generation's Present (D123) and a Present with the guest's swaps (D86) keep their one submission.
 
 **Revisit if:** the present's latency is worked on, or MoltenVK takes the drawable later.
+
+## D-next-15 — A packet's shader constants copied at once (2026-12-22, Gustavo)
+
+**Decision:** `NativeCommandProcessor` overrides `WriteRegistersFromMem`: a packet that stays inside the float constants
+(`SHADER_CONSTANT_000_X` to `511_W`) or the fetch constants is swapped into the register file in one
+`copy_and_swap_32_unaligned`. Everything else goes the SDK's way, register by register.
+
+**Why:** the renderer draws from the captured D3D calls, so nothing in this library follows those registers: they are
+only kept for a register read back. The SDK's way calls a virtual function for each one, because its own drivers mark what
+changed. In GH Warriors of Rock on a MacBook Air M5 that was half the command processor's thread: 86 -> 43 mW in a song.
+
+**Not measured:** Windows, where the code is the same.
+
+**Revisit if:** something here starts to follow the constants through the registers.

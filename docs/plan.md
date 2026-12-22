@@ -694,6 +694,7 @@ has the measurements).
 - [x] D-next-14: a frame's drawing submitted before the window's image is asked for
       (`native_x_renderer.submit_before_present`, on on macOS): GH Warriors of Rock's late frames in 13 venues 31 -> 4 of
       39,000.
+- [x] D-next-15: a packet's shader constants copied into the register file at once (half the command processor's thread).
 - [ ] The decisions for the macOS port itself written (the loader, the layer, the present mode and letterbox
       defaults the game sets).
 - [ ] The rest of the tile GPU's cost: depth and stencil stored only when read later; fewer breaks of the main view;

@@ -32,6 +32,7 @@
 #include <rex/gpu/graphics_driver.h>
 #include <rex/gpu/graphics_system.h>
 #include <rex/logging/log_category.h>
+#include <rex/memory/endian.h>
 #include <rex/module.h>
 #include <rex/path_settings.h>
 #include <rex/ui/ui_event.h>
@@ -183,6 +184,20 @@ class NativeCommandProcessor final : public gpu::CommandProcessor, public GpuHoo
   u64 TagSubmission() override {
     GpuSubmissionTagger tagger = tagger_.load(std::memory_order_acquire);
     return tagger ? tagger(gate_user_) : kGpuSignalTagUnknown;
+  }
+
+  // The shader constants written in one copy: here nothing follows them, they are only kept for a register read back.
+  void WriteRegistersFromMem(u32 start, u32* base, u32 count) override {
+    constexpr u32 kFloats = std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X);
+    constexpr u32 kFloatsEnd = std::to_underlying(xenos::Register::SHADER_CONSTANT_511_W);
+    constexpr u32 kFetches = std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_00_0);
+    constexpr u32 kFetchesEnd = std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_31_5);
+    const u32 last = start + count - 1;
+    if (count && ((start >= kFloats && last <= kFloatsEnd) || (start >= kFetches && last <= kFetchesEnd))) {
+      rex::memory::copy_and_swap_32_unaligned(register_file_->values + start, base, count);
+      return;
+    }
+    CommandProcessor::WriteRegistersFromMem(start, base, count);
   }
 
   // The occlusion queries the renderer measured (D32), in place of the fake sample count.
