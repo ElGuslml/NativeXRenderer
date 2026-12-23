@@ -14,7 +14,7 @@
 // valid until the operation has run. Direct() and Sync() wait until every queued operation has run (with the record
 // thread: until it is idle), then the calling thread uses the context: one thread at a time ever does.
 //
-// D-next-6: a clear of a whole target waits for the next draw's targets (ClearTarget, BindTargets): cleared as the render
+// D-mac-1: a clear of a whole target waits for the next draw's targets (ClearTarget, BindTargets): cleared as the render
 // pass that draw begins starts (DiligentCore's clear of a bound target before the pass has begun: the attachment's
 // load action), not in a pass of its own that a tile GPU stores whole and the next pass loads again. Every other
 // operation, and whoever takes the context (Direct, Sync, Flush), clears the waiting targets first as before; the
@@ -63,14 +63,14 @@ class RecordQueue {
   void Push(Op&& op) {
     PushOp<false>(std::forward<Op>(op));
   }
-  // The same for an operation that neither binds, reads nor writes a render target (D-next-6): the clears waiting for the
+  // The same for an operation that neither binds, reads nor writes a render target (D-mac-1): the clears waiting for the
   // next draw's targets stay waiting.
   template <typename Op>
   void PushKeepingClears(Op&& op) {
     PushOp<true>(std::forward<Op>(op));
   }
 
-  // D-next-6: a whole target's clear, a color target's or a depth-stencil target's (flags), in an operation as it runs.
+  // D-mac-1: a whole target's clear, a color target's or a depth-stencil target's (flags), in an operation as it runs.
   struct TargetClear {
     Diligent::RefCntAutoPtr<Diligent::ITextureView> view;
     bool color = false;
@@ -105,7 +105,7 @@ class RecordQueue {
   // record thread only). Called after Present's operation, so that the Present runs as soon as the frame is recorded,
   // not once the next frames have queued enough commands for EndCommand's batch.
   void HandOver();
-  // The context, with every queued operation run first and the waiting clears done (D-next-6).
+  // The context, with every queued operation run first and the waiting clears done (D-mac-1).
   Diligent::IDeviceContext* Direct() {
     Flush();
     return context_;
@@ -166,7 +166,7 @@ class RecordQueue {
     Stored* stored = new (where) Stored(std::forward<Op>(op));
     current_->ops.push_back({&Run<Stored, kKeepClears>, stored});
   }
-  // D-next-6: the waiting clears done, each in a pass of its own.
+  // D-mac-1: the waiting clears done, each in a pass of its own.
   void ApplyClears(Diligent::IDeviceContext* context);
   static void ApplyClear(Diligent::IDeviceContext* context, const TargetClear& clear);
   // Flush without the waiting clears.
@@ -207,7 +207,7 @@ class RecordQueue {
   bool running_ = false, stop_ = false;
   static thread_local bool on_record_thread_;
 
-  // D-next-6: the clears waiting for the next draw's targets, used by whichever thread runs the operations.
+  // D-mac-1: the clears waiting for the next draw's targets, used by whichever thread runs the operations.
   bool clears_in_pass_ = true;
   std::vector<TargetClear> clears_;
   std::atomic<uint64_t> clears_joined_{0}, clears_alone_{0};

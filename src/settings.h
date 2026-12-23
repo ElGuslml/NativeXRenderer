@@ -34,7 +34,7 @@ class Settings final : public rex::SettingOwner {
                       "rate display following the game), else MAILBOX. FIFO where the driver offers none of them");
   // device.cpp
   REX_SETTING(i32, swap_chain_images, 3,
-              "The swap chain's images (2 or 3; D-next-13). With V-Sync each frame waits for the ones before it to be "
+              "The swap chain's images (2 or 3; D-mac-8). With V-Sync each frame waits for the ones before it to be "
                     "shown: 3 lets the GPU work a frame further ahead (fewer missed refreshes when a frame is slow), 2 "
                     "shows each frame up to a refresh sooner (less latency between a frame's end and the screen)",
               ::rex::kInitOnly);
@@ -65,6 +65,12 @@ class Settings final : public rex::SettingOwner {
                       "behind it, replaces it. auto = on an NVIDIA GPU (an AMD one lost its device with it in King Kong "
                       "Recompiled), on, off. Needs dynamic rendering (D130) and the resource signature (D131). Read at "
                       "startup", ::rex::Allowed{"auto", "on", "off"});
+  // device.cpp
+  REX_SETTING(std::string, unoptimized_kills, "auto",
+              "The pipelines whose pixel shader discards pixels compiled without the driver's optimization (D-next-7). "
+                      "auto = on AMD's own driver older than Vulkan 1.3 (22.6.1, the last for its GCN 1 to 3 GPUs), whose "
+                      "optimizer crashes on some of them; on, off. Read at startup",
+              ::rex::Allowed{"auto", "on", "off"});
   // draw.cpp
   REX_SETTING(i32, draw_log, 0,
               "Bring-up: log the first N draws NativeXRenderer processes (primitive, indices, shaders)");
@@ -88,12 +94,12 @@ class Settings final : public rex::SettingOwner {
 #endif
   REX_SETTING(bool, pipeline_cache, kPipelineCacheDefault,
               "DiligentCore's pipeline cache, the driver's binaries of the pipelines compiled before (<title>.vkcache; "
-                    "read at startup, D-next-9). Off by default on macOS: MoltenVK locks the whole cache while it compiles "
+                    "read at startup, D-mac-4). Off by default on macOS: MoltenVK locks the whole cache while it compiles "
                     "each pipeline, and Metal keeps its own cache of the compiled shaders");
   // device.cpp, platform.cpp
   REX_SETTING(std::string, macos_driver, "moltenvk",
-              "macOS: the Vulkan driver (read at startup, D-next-8): moltenvk (MoltenVK: half KosmicKrisp's GPU power with "
-                      "D-next-7, frames shown direct to the display), kosmickrisp (LunarG's Mesa driver on Metal) or loader "
+              "macOS: the Vulkan driver (read at startup, D-mac-3): moltenvk (MoltenVK: half KosmicKrisp's GPU power with "
+                      "D-mac-2, frames shown direct to the display), kosmickrisp (LunarG's Mesa driver on Metal) or loader "
                       "(the Vulkan loader's choice). VK_DRIVER_FILES, when set, wins",
               ::rex::Allowed{"moltenvk", "kosmickrisp", "loader"});
   // shaders.cpp
@@ -103,7 +109,7 @@ class Settings final : public rex::SettingOwner {
   static constexpr bool kNoContractionDefault = true;
 #endif
   REX_SETTING(bool, no_contraction, kNoContractionDefault,
-              "The translated shaders' arithmetic decorated NoContraction (read at startup, D-next-7): the console's "
+              "The translated shaders' arithmetic decorated NoContraction (read at startup, D-mac-2): the console's "
                     "rounding, no fused multiply-adds. Off by default on macOS: Apple GPUs pay for every such "
                     "operation (SPIRV-Cross's MSL makes each a call that is not inlined; Mesa keeps each unfused); "
                     "the position output stays invariant");
@@ -371,7 +377,7 @@ class Settings final : public rex::SettingOwner {
                     "next commands (D154)");
   // renderer.cpp
 #if defined(__APPLE__)
-  static constexpr bool kDisplayQueueDrainDefault = false;  // D-next-10
+  static constexpr bool kDisplayQueueDrainDefault = false;  // D-mac-5
 #else
   static constexpr bool kDisplayQueueDrainDefault = true;
 #endif
@@ -379,7 +385,7 @@ class Settings final : public rex::SettingOwner {
               "With the record thread (D154) and V-Sync: when the display's queue holds a frame more than it "
                     "needs (the frame before still unfinished at 16 Presents in a row while the GPU works under 80 % of "
                     "the interval), one frame is not shown, which ends the frame of latency and the uneven frame times "
-                    "it brought (D172); false: never. Off by default on macOS (D-next-10): MoltenVK's queue is not that deep, "
+                    "it brought (D172); false: never. Off by default on macOS (D-mac-5): MoltenVK's queue is not that deep, "
                     "and the frames it left out were the stutters");
   // renderer.cpp
 #if defined(__APPLE__)
@@ -389,7 +395,7 @@ class Settings final : public rex::SettingOwner {
 #endif
   REX_SETTING(bool, submit_before_present, kSubmitBeforePresentDefault,
               "A frame's drawing is given to the GPU on its own as soon as it is recorded, before the window's image "
-                    "is asked for, and only the last pass (the picture into the window) waits for the display (D-next-14). "
+                    "is asked for, and only the last pass (the picture into the window) waits for the display (D-mac-9). "
                     "On by default on macOS, where MoltenVK holds the whole submission until the display frees an image: "
                     "the GPU began each frame a refresh late. false: one submission a frame, at Present");
   // renderer.cpp
@@ -409,7 +415,7 @@ class Settings final : public rex::SettingOwner {
   // renderer.cpp, record_queue.cpp
   REX_SETTING(bool, clears_in_pass, true,
               "A clear of a whole target done as the next draw's render pass starts (its load action) when that draw "
-                    "binds the target (D-next-6), not in a pass of its own: on a tile GPU (Apple's) each pass stores its "
+                    "binds the target (D-mac-1), not in a pass of its own: on a tile GPU (Apple's) each pass stores its "
                     "targets whole and the next loads them again. false: as before");
   // renderer.cpp
   REX_SETTING(bool, upscale_late, false,
@@ -490,6 +496,7 @@ inline constexpr struct {
     {"native_x_renderer_nvidia_present_method", "native_x_renderer.nvidia_present_method"},
     {"native_x_renderer_dynamic_rendering", "native_x_renderer.dynamic_rendering"},
     {"native_x_renderer_pipeline_library", "native_x_renderer.pipeline_library"},
+    {"native_x_renderer_unoptimized_kills", "native_x_renderer.unoptimized_kills"},
     {"native_x_renderer_draw_log", "native_x_renderer.draw_log"},
     {"native_x_renderer_alpha_to_coverage", "native_x_renderer.alpha_to_coverage"},
     {"native_x_renderer_texel_offset_constants", "native_x_renderer.texel_offset_constants"},

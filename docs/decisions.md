@@ -7206,7 +7206,82 @@ across the display's blank, and D172 leaves a few unshown at each pass.
 6.26 ms frames, nothing waited for the GPU and no frame unshown after the loading. One earlier boot, the first after
 the build, waited for the GPU in every window (57 frames unshown); not seen again, its cause not known. The player's
 display not tried yet.
-## D-next-6 — A whole target's clear in the next draw's render pass (2026-12-09, Gustavo)
+
+## D-next-6 — The pipeline a graphics driver crashes on, in the log (2026-12-21, Gustavo)
+
+**Symptom:** a player's Radeon R9 290 (driver 22.6.1, its last; Vulkan 1.2.170): "Compiling shaders" ended before its
+end, and the game died as it started, 0xC0000005 in `amdvlk64.dll`. Four crash reports, two of the preparation (D129)
+and two of the game: the same address, the same 19 frames of the driver under our call and the same values in the
+registers. So not a race between DiligentCore's compile threads: the driver fails on what one pipeline, or a kind of
+them, holds. Nothing said which.
+
+**Decision:**
+- DiligentCore patch 0016 (`IRenderDeviceVk::SetCreateGraphicsPipelineCallback`): the application makes the device's
+  call of `vkCreateGraphicsPipelines`, given its arguments and the pipeline's name, on whatever thread compiles it.
+- `src/pipeline_crash.cpp` makes that call inside a structured exception handler (Windows) whose filter logs the
+  pipeline, how many were compiled before it and how many others were being compiled, and its fixed state, and lets the
+  exception go on: the crash report follows as before. Elsewhere it only makes the call.
+- A pipeline's name has its shaders' names (their hashes and modifications) and its targets' formats, so the pipeline
+  can be made again from the game's files on another machine.
+
+**Alternatives:** the crash reporter's own callback (one, the SDK's kernel holds it in the game); a file written before
+each call, which also outlives a process the driver ends by itself: for when the pipelines found are left out.
+
+**Not decided here:** leaving out such a pipeline, or changing what it holds, once it is known.
+
+**Results:** GH Warriors of Rock on the RTX 4070 Ti, a null read put inside the call for a test (taken out after): the log
+names the pipeline, its two shaders and its state, then the same crash report as before, the process ending with
+0xC0000005; with pipelines linked from parts (D132) and whole, as on the player's GPU. Without it, the preparation's 2,029
+pipelines, 0 failed, either way. The player's next log named it: an alpha-tested caster
+of a shadow map, the first pipeline of the list whose pixel shader kills.
+
+## D-next-7 — Pixel shaders that discard compiled without the driver's optimization on AMD's old driver (2026-12-21, Gustavo)
+
+**Symptom:** D-next-6's: AMD's 22.6.1 (Vulkan 1.2.170, the last for its GCN 1 to 3 GPUs) crashes inside
+`vkCreateGraphicsPipelines` on a Radeon R9 290, on an alpha-tested shadow caster.
+
+**Cause:** the driver's optimizer. Reproduced without the GPU: AMD's driver has a null device mode for offline compilation
+(`AMDVLK_NULL_GPU`), and Radeon GPU Analyzer 2.4.2 ships that driver's version (9.2.10.179). Given GH Warriors of Rock's
+2,040 pipelines for `HAWAII:gfx702`, 163 crash with the player's fault and register values, whatever they write and
+with whatever vertex shader: 21 pixel shaders, all of which discard pixels (five more that do compile). With
+`VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT` all 2,040 compile.
+
+**Decision:**
+- `native_x_renderer_unoptimized_kills` (`auto`, read at startup): the game pipelines whose pixel shader discards
+  (`Shader::DoesKillPixels`) are made without optimization, and have no specialized variants (D146: only the optimization makes one
+  faster). `auto`: AMD's own driver (`VK_DRIVER_ID_AMD_PROPRIETARY`) older than Vulkan 1.3. `on` and `off` for tests.
+- DiligentCore patch 0017: `PSO_CREATE_FLAG_VK_DISABLE_OPTIMIZATION`.
+
+**Alternatives:** the discard translated without `OpAny` (tried by the player: the same crash); other write masks or
+blending (crash too); a list of the 21 shaders (another game's, or a new one, would not be in it); leaving those pipelines out
+(the shadows of hair and fences lost).
+
+**Results:** a song's 2,309 pipelines (the list's 2,040, 253 specialized, 16 of the library's own), captured on the RTX 4070 Ti
+with the setting `on` and given to AMD's compiler for `HAWAII:gfx702` with their targets' formats: the player's crash 0 times,
+163 without the decision. The three SMAA passes crash there either way, at another address; the player's log shows two of them
+made on his GPU, so it is taken for the offline mode's. 168 pipelines without optimization; the song drawn as before, 0
+errors. On the RTX 4070 Ti `auto` is off. The player's Radeon R9 290: the game plays with
+NativeXRenderer, by the player's word (2026-12-21); no log nor frame rate from it.
+
+## D-next-8 — GPL 3.0 with additional terms instead of MIT (2026-12-22, Gustavo)
+
+**Context:** the MIT license lets the renderer go into closed projects, with only its notice.
+
+**Decision:** NativeXRenderer is GPL 3.0 only, with two section 7 terms (`ADDITIONAL-TERMS.md`): permission to combine
+it with a game's recompiled code and data and with NVIDIA DLSS and NGX, Steamworks, GameInput, DirectML and AMD's signed
+FidelityFX libraries; and an attribution that derived works keep. The goal is that whoever shares it does so in an open
+source project. The vendored third-party code keeps its licenses; versions published before stay MIT
+(`licenses/MIT-before-gpl.txt`).
+
+**Alternatives:** MPL 2.0 (closed games could use it, publishing only their changes to its files); Apache 2.0 with a
+`NOTICE` (credit only).
+
+# The macOS port's decisions
+
+On the branch `feat/macos`: `D-mac-N` until it is merged into `main` and they take their numbers. Its commits' messages
+call them `D-next-6` to `D-next-15`, numbers `main` gave to other decisions meanwhile.
+
+## D-mac-1 — A whole target's clear in the next draw's render pass (2026-12-09, Gustavo)
 
 **Decision:** a clear of a whole color or depth-stencil target waits in the record queue (`RecordQueue::ClearTarget`)
 and is done by the next draw's bind (`BindTargets`) after `SetRenderTargets`, when that draw binds the target: before
@@ -7234,7 +7309,7 @@ its power 4.38 -> 4.34 W (the GPU stays near 1 GHz); 60 FPS either way; the pict
 its own targets, which does every other target's waiting clear first); or DiligentCore keeps pending clears across a
 change of render targets itself.
 
-## D-next-7 — No NoContraction in the translated shaders on macOS (2026-12-09, Gustavo)
+## D-mac-2 — No NoContraction in the translated shaders on macOS (2026-12-09, Gustavo)
 
 **Decision:** `native_x_renderer.no_contraction` (read at startup; false on macOS, true elsewhere) is passed to both
 shader translators (`ShaderCache::ConfigureTranslator`) through the SDK's new `SPIRVShaderTranslator::SetNoContraction`
@@ -7249,7 +7324,7 @@ shader, not inlined, and Apple GPUs spill registers around them. Battlefield 194
 of this library, found it first (their SDK fork's `SetNoContraction`; "the M1 Air at 720p: 19.5 FPS with them, 90
 without").
 
-**Result (The Beatles: Rock Band, Hello Goodbye with autoplay, MacBook Air M5, 2560x1440 with SMAA and D-next-6, 200 s of
+**Result (The Beatles: Rock Band, Hello Goodbye with autoplay, MacBook Air M5, 2560x1440 with SMAA and D-mac-1, 200 s of
 the song):** MoltenVK 1.4.2: GPU 9.06 -> 1.99 W, GPU MHz x busy 1312 -> 257 (-80 %), chip 12.97 -> 5.31 W, 55.15 -> 59.98
 FPS (968 -> 4 refreshes missed); the picture the same. KosmicKrisp (Mesa): no change (GPU 4.30 W either way; its
 compiler fuses no less with the decoration, or pays nothing for it), so MoltenVK now takes half KosmicKrisp's GPU
@@ -7259,7 +7334,7 @@ delay of 24 ms (KosmicKrisp: 49 ms).
 **Revisit if:** a game shows a difference from the console's rounding (z-fighting between passes, a value compared for
 equality); or SPIRV-Cross writes NoContraction operations inline.
 
-## D-next-8 — MoltenVK is the Vulkan driver on macOS (2026-12-09, Gustavo)
+## D-mac-3 — MoltenVK is the Vulkan driver on macOS (2026-12-09, Gustavo)
 
 **Decision:** before the Vulkan instance is created, `native_x_renderer.macos_driver` (read at startup: `moltenvk` by
 default, `kosmickrisp`, or `loader`) sets `VK_DRIVER_FILES` and `VK_ICD_FILENAMES` to that driver's manifest
@@ -7268,7 +7343,7 @@ variables, beside the executable or in its bundle, /usr/local, Homebrew). A vari
 the user's choice and is kept; one that names a folder (the Vulkan SDK's `setup-env.sh` names its `icd.d`, both drivers
 in it) is where the manifest is looked for first. The log says which driver was taken.
 
-**Why:** with D-next-7 MoltenVK takes half KosmicKrisp's GPU power in a song (2.0 against 4.3 W, the same 60 FPS and
+**Why:** with D-mac-2 MoltenVK takes half KosmicKrisp's GPU power in a song (2.0 against 4.3 W, the same 60 FPS and
 picture), and its frames go to the display directly (the Metal HUD: "Direct", 24 ms of present delay, against
 KosmicKrisp's "Composited", 49 ms). With both drivers installed the loader took whichever it found first. Only the
 library's device: the Xenos path, which MoltenVK draws with dashed 2D edges, is the SDK's own and keeps the loader's
@@ -7277,7 +7352,7 @@ choice.
 **Revisit if:** KosmicKrisp catches up (its GPU time in the song, its present path), or the app bundle carries one
 driver only.
 
-## D-next-9 — macOS: no DiligentCore pipeline cache, Metal's compiler at full concurrency, the list a bundle resource (2026-12-09, Gustavo)
+## D-mac-4 — macOS: no DiligentCore pipeline cache, Metal's compiler at full concurrency, the list a bundle resource (2026-12-09, Gustavo)
 
 **Decision:** `native_x_renderer.pipeline_cache` (read at startup; false on macOS, true elsewhere) leaves out
 DiligentCore's pipeline cache (`<title>.vkcache`), in the game and in the tool mode `prepare_pipelines`. On macOS the
@@ -7297,7 +7372,7 @@ the Vulkan cache is missed.
 
 **Revisit if:** MoltenVK compiles in parallel with a pipeline cache, or KosmicKrisp is the driver again.
 
-## D-next-10 — No display queue drain on macOS (2026-12-20, Gustavo)
+## D-mac-5 — No display queue drain on macOS (2026-12-20, Gustavo)
 
 **Decision:** `native_x_renderer.display_queue_drain` (D172) is off by default on macOS; on elsewhere, as before.
 
@@ -7313,7 +7388,7 @@ it 16.75 ms, 59.7 and 50.0.
 
 **Revisit if:** a macOS display queue that does hold an extra frame (another driver, a variable refresh display).
 
-## D-next-11 — A spin's pause on ARM is ISB (2026-12-20, Gustavo)
+## D-mac-6 — A spin's pause on ARM is ISB (2026-12-20, Gustavo)
 
 **Decision:** `Pause()` (`commands.cpp`, the spins of the renderer's and the record thread's waits) is `isb` on ARM
 (`__builtin_arm_isb(15)`), as `_mm_pause()` on x86; `std::this_thread::yield()` stays for anything else.
@@ -7328,11 +7403,11 @@ same way at the same time, so no figure of this change alone.
 
 **Revisit if:** a CPU where `isb` is slow, or a spin that needs to give its core away (then a sleep, not a yield).
 
-## D-next-12 — The letterboxed present in one pass (2026-12-20, Gustavo)
+## D-mac-7 — The letterboxed present in one pass (2026-12-20, Gustavo)
 
 **Decision:** `ComposePicture` draws the display ramp straight into the swap chain's image at an offset (`DisplayGamma::
 ApplyInto`'s `x`, `y`) when the picture is as large as the window in one dimension and not larger in the other, with no
-scaling (`present_one_pass`, D163's switch). The bars are the window's clear, the pass's load action (D-next-6).
+scaling (`present_one_pass`, D163's switch). The bars are the window's clear, the pass's load action (D-mac-1).
 
 **Why:** D163's one pass covered only a picture the window's size. A 16:9 picture on a 16:10 panel (a MacBook's at 2x,
 `fill_screen` false) went the long way: the ramp into a texture, then a copy of it into the window's centre.
@@ -7342,7 +7417,7 @@ frame of GPU.
 
 **Revisit if:** the bars need something other than black.
 
-## D-next-13 — The swap chain's images as a setting (2026-12-20, Gustavo)
+## D-mac-8 — The swap chain's images as a setting (2026-12-20, Gustavo)
 
 **Decision:** `native_x_renderer.swap_chain_images` (2 or 3, default 3, read at startup; logged as "swap chain: N
 images") sets the swap chain's `BufferCount`.
@@ -7358,7 +7433,7 @@ the GPU left with no frame queued while the last one waits for the display: this
 **Revisit if:** the present's latency is worked on (`vkWaitForPresentKHR` pacing, a frame started later), where 2 may
 fit.
 
-## D-next-14 — A frame's drawing submitted before the window's image is asked for (2026-12-22, Gustavo)
+## D-mac-9 — A frame's drawing submitted before the window's image is asked for (2026-12-22, Gustavo)
 
 **Decision:** `native_x_renderer.submit_before_present` (on by default on macOS, off elsewhere): Present's operation
 flushes DiligentCore's context before `GetCurrentBackBufferRTV`, so a frame goes to the GPU in two submissions: its
@@ -7377,14 +7452,14 @@ a light frame took ~30.5 ms of the 33.3 there are, so any start that late made t
 - The 13 venues, 3,000 frames each: 31 late frames -> 4, in two single frames of 49 and 84 ms: the first another
   program's burst on eight cores, the second at a song's start, there before too. A whole song (11,658 frames, the chip warm): 0.
 - Chip power the same: this moves the work, it does not reduce it.
-- `swap_chain_images = 2` (D-next-13) no longer halves the frame rate, but still misses 101 of 3,000: 3 stays.
+- `swap_chain_images = 2` (D-mac-8) no longer halves the frame rate, but still misses 101 of 3,000: 3 stays.
 
 **Not measured:** Windows and Linux, where the acquire is a semaphore on the GPU and not a wait in the submission: off.
 Frame generation's Present (D123) and a Present with the guest's swaps (D86) keep their one submission.
 
 **Revisit if:** the present's latency is worked on, or MoltenVK takes the drawable later.
 
-## D-next-15 — A packet's shader constants copied at once (2026-12-22, Gustavo)
+## D-mac-10 — A packet's shader constants copied at once (2026-12-22, Gustavo)
 
 **Decision:** `NativeCommandProcessor` overrides `WriteRegistersFromMem`: a packet that stays inside the float constants
 (`SHADER_CONSTANT_000_X` to `511_W`) or the fetch constants is swapped into the register file in one

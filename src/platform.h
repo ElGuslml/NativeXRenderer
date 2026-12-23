@@ -19,7 +19,7 @@ namespace native_x_renderer::platform {
 // returns that image. Returns the path loaded (empty when one was loaded already or none was found). Elsewhere a no-op.
 const char* PreloadVulkanLoader();
 
-// macOS: the Vulkan driver the instance will load (D-next-8): "moltenvk" or "kosmickrisp" sets VK_DRIVER_FILES to that
+// macOS: the Vulkan driver the instance will load (D-mac-3): "moltenvk" or "kosmickrisp" sets VK_DRIVER_FILES to that
 // driver's manifest, found where the loader is looked for (share/vulkan/icd.d under each place); anything else leaves
 // the loader's choice. A VK_DRIVER_FILES or VK_ICD_FILENAMES naming a manifest is kept; one naming a folder (the
 // Vulkan SDK's setup-env.sh) is where the driver is looked for first. Before the instance is created.

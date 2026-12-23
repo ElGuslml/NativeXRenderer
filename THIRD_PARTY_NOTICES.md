@@ -1,6 +1,7 @@
 # Third-party notices
 
-NativeXRenderer's own code is under the MIT License (see [`LICENSE`](LICENSE)). A game built with it also
+NativeXRenderer's own code is under the GNU GPL version 3 (see [`LICENSE`](LICENSE) and
+[`ADDITIONAL-TERMS.md`](ADDITIONAL-TERMS.md)). A game built with it also
 contains the following components, which keep their own licenses.
 
 | Component | License | License file |

@@ -25,6 +25,14 @@ same numbers to other decisions.
 New work goes to `main`. A fix also goes to `0.11.x`, as a `PATCH` release there, while games that need it are still on
 that line.
 
+## Unreleased
+
+### Changed
+
+- **License: GPL 3.0 only, with additional terms** (D-next-8), instead of MIT. A game shared with this renderer has to be
+  open source under GPL 3.0 and keep the credit in [`ADDITIONAL-TERMS.md`](ADDITIONAL-TERMS.md). Earlier versions
+  stay MIT.
+
 ## 0.12.1 (2026-12-08)
 
 A patch release of the 0.12 line: nothing changes on the game's side. It builds with ElGuslml/rexglue-sdk's `main` from

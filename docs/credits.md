@@ -54,5 +54,5 @@
 
 ## NativeXRenderer
 
-Written by Gustavo Garcia ([@ElGuslml](https://github.com/ElGuslml)) with Claude (Anthropic). License: MIT
-([`LICENSE`](../LICENSE)).
+Written by Gustavo Garcia ([@ElGuslml](https://github.com/ElGuslml)) with Claude (Anthropic). License: GPL 3.0
+([`LICENSE`](../LICENSE), [additional terms](../ADDITIONAL-TERMS.md)).

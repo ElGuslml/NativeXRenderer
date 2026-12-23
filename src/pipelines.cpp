@@ -68,6 +68,18 @@ bool HasPositionalNames(const IShader* shader) {
   return true;
 }
 
+// A pipeline's name: its number, its shaders' names (their hashes and modifications) and its targets' formats, which a
+// driver's crash is logged with (D-next-6). In a preparation the number follows the order the translations finish in.
+std::string PipelineName(const char* kind, size_t number, const PipelineState& s, IShader* pixel_shader) {
+  const IShader* pixel = pixel_shader ? pixel_shader : s.pixel_shader;
+  std::string name = std::string("NativeXRenderer ") + kind + " pipeline " + std::to_string(number) + " (";
+  name += s.vertex_shader->GetDesc().Name;
+  name += pixel ? std::string(", ") + pixel->GetDesc().Name : std::string(", no PS");
+  name += ", targets";
+  for (uint32_t i = 0; i < s.render_target_count; ++i) name += " " + std::to_string(s.rtv_formats[i]);
+  return name + ", depth " + std::to_string(s.dsv_format) + ")";
+}
+
 }  // namespace
 
 bool ResourceSignatureOn() { return GetSettings().resource_signature.Get(); }
@@ -76,11 +88,13 @@ size_t PipelineStateHash::operator()(const PipelineState& state) const {
   return size_t(XXH3_64bits(&state, sizeof(state)));
 }
 
-void PipelineCache::Initialize(IRenderDevice* device, const PipelineBuffers& buffers, bool link_from_libraries) {
+void PipelineCache::Initialize(IRenderDevice* device, const PipelineBuffers& buffers, bool link_from_libraries,
+                               bool unoptimized_kills) {
   device_ = device;
   buffers_ = buffers;
   binding_cache_ = GetSettings().binding_cache.Get();
   link_from_libraries_ = link_from_libraries;
+  unoptimized_kills_ = unoptimized_kills;
   if (!ResourceSignatureOn()) return;
   // D131: the buffers per stage (static, but each pipeline's float constants, set in each shader resource binding), then
   // the textures and samplers by their place: mutable with binding sets (D111), else dynamic.
@@ -251,12 +265,13 @@ Pipeline* PipelineCache::Get(const PipelineState& s, const rg::SPIRVShader& vert
   std::unique_ptr<Pipeline>& slot = pipelines_[s];
   internal::ScopedCreationTime time(time_);
 
-  std::string name = std::string(motion ? "NativeXRenderer motion pipeline " : "NativeXRenderer draw pipeline ") +
-                     std::to_string(pipelines_.size());
+  std::string name = PipelineName(motion ? "motion" : "draw", pipelines_.size(), s, nullptr);
   GraphicsPipelineStateCreateInfo create_info;
   std::vector<ShaderResourceVariableDesc> variables;
   IPipelineResourceSignature* signatures[1] = {};
   const bool signature = Describe(s, nullptr, motion, name, create_info, variables, signatures);
+  const bool unoptimized = unoptimized_kills_ && pixel_shader && pixel_shader->DoesKillPixels();
+  if (unoptimized) create_info.Flags |= PSO_CREATE_FLAG_VK_DISABLE_OPTIMIZATION;
   const bool binding_sets = binding_cache_ && !motion;
 
   auto pipeline = std::make_unique<Pipeline>();
@@ -284,6 +299,7 @@ Pipeline* PipelineCache::Get(const PipelineState& s, const rg::SPIRVShader& vert
   }
   pipeline->motion = motion;
   pipeline->signature = signature;
+  if (unoptimized) pipeline->specializable = -1;  // D146: only the optimization makes a variant faster
   if (!motion) {
     if (signature) {
       ++signature_count_;
@@ -378,7 +394,7 @@ bool PipelineCache::Ready(Pipeline& p) {
 RefCntAutoPtr<IPipelineState> PipelineCache::CreateVariant(const PipelineState& s, IShader* pixel_shader) {
   RefCntAutoPtr<IPipelineState> pso;
   internal::ScopedCreationTime time(time_);
-  std::string name = "NativeXRenderer specialized pipeline " + std::to_string(variant_count_ + 1);
+  std::string name = PipelineName("specialized", variant_count_ + 1, s, pixel_shader);
   GraphicsPipelineStateCreateInfo create_info;
   std::vector<ShaderResourceVariableDesc> variables;
   IPipelineResourceSignature* signatures[1] = {};

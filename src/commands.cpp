@@ -18,7 +18,7 @@ using Clock = std::chrono::steady_clock;
 
 // One iteration of a spin: x86's PAUSE (about 35 ns), ARM's ISB (about 8 ns on Apple Silicon; its YIELD is a 0.2 ns
 // no-op). std::this_thread::yield() is a system call there (sched_yield, about 120 ns): the renderer's thread spent
-// 1.2 % of a core in it on macOS (D-next-11).
+// 1.2 % of a core in it on macOS (D-mac-6).
 void Pause() {
 #if defined(_M_X64) || defined(__x86_64__)
   _mm_pause();

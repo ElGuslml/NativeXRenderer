@@ -322,7 +322,7 @@ bool DrawPath::Initialize(Device& device, rg::RegisterFile& registers, ResolvedT
   buffers.fetch_constants = fetch_constants_buffer_;
   buffers.motion_constants = motion_constants_buffer_;
   pipelines_ = std::make_unique<PipelineCache>();
-  pipelines_->Initialize(render_device, buffers, device.pipeline_library());
+  pipelines_->Initialize(render_device, buffers, device.pipeline_library(), device.unoptimized_kills());
   if (!storage.empty()) OpenStorage(storage);
   const std::string& alpha_to_coverage = GetSettings().alpha_to_coverage.Get();
   alpha_to_coverage_blend_.msaa = alpha_to_coverage != "dither";
@@ -346,7 +346,7 @@ void DrawPath::OpenStorage(const std::filesystem::path& storage) {
     std::ifstream file(pipeline_cache_path_, std::ios::binary);
     if (file) blob.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
   }
-  // D-next-9: none where native_x_renderer.pipeline_cache is off (macOS: MoltenVK holds one lock over the whole cache while
+  // D-mac-4: none where native_x_renderer.pipeline_cache is off (macOS: MoltenVK holds one lock over the whole cache while
   // it compiles each pipeline, and Metal keeps its own cache of the compiled shaders).
   if (GetSettings().pipeline_cache.Get()) {
     PipelineStateCacheCreateInfo cache_info;
@@ -1335,7 +1335,7 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
   std::array<ITextureView*, 5> views{render_target_views[0], render_target_views[1], render_target_views[2],
                                      render_target_views[3], depth ? depth->view : nullptr};
   if (!bound_valid_ || bound_count_ != render_target_count || bound_ != views) {
-    // D-next-6: the clears waiting for these targets done as the pass they begin starts.
+    // D-mac-1: the clears waiting for these targets done as the pass they begin starts.
     queue.PushKeepingClears([&queue, views, render_target_count](IDeviceContext* context) {
       ITextureView* colors[4] = {views[0], views[1], views[2], views[3]};
       queue.BindTargets(context, render_target_count, colors, views[4]);

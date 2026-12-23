@@ -5,6 +5,7 @@
 
 #include "machine.h"
 #include "nvidia_profile.h"
+#include "pipeline_crash.h"
 #include "queries.h"
 
 #include <rex/gpu/graphics_system.h>
@@ -312,10 +313,10 @@ bool Device::Create(void* native_window, bool half_precision, uint32_t compile_t
     REXLOG_INFO("[native_x_renderer] Vulkan loader {}", loader);
   }
   if (const std::string driver = platform::ChooseVulkanDriver(GetSettings().macos_driver.Get()); !driver.empty()) {
-    REXLOG_INFO("[native_x_renderer] Vulkan driver (D-next-8): {}", driver);
+    REXLOG_INFO("[native_x_renderer] Vulkan driver (D-mac-3): {}", driver);
   }
 #if defined(__APPLE__)
-  // D-next-9: MoltenVK leaves Metal compiling a few shaders at once unless asked for more; the compile threads then waited
+  // D-mac-4: MoltenVK leaves Metal compiling a few shaders at once unless asked for more; the compile threads then waited
   // on Metal's compiler. Kept if the user set it.
   setenv("MVK_CONFIG_SHOULD_MAXIMIZE_CONCURRENT_COMPILATION", "1", 0);
 #endif
@@ -445,7 +446,10 @@ bool Device::Create(void* native_window, bool half_precision, uint32_t compile_t
   {
     RefCntAutoPtr<IRenderDeviceVk> vk(device_, IID_RenderDeviceVk);
     DeviceFeaturesVk features_vk;
-    if (vk) vk->GetDeviceFeaturesVk(features_vk);
+    if (vk) {
+      vk->GetDeviceFeaturesVk(features_vk);
+      vk->SetCreateGraphicsPipelineCallback(CreateGraphicsPipelineLogged);  // D-next-6
+    }
     dynamic_rendering_ = features_vk.DynamicRendering == DEVICE_FEATURE_STATE_ENABLED;
     pipeline_library_ = library && dynamic_rendering_;
     if (library && !dynamic_rendering_) library_reason = "the device has no dynamic rendering (D130)";
@@ -468,6 +472,24 @@ bool Device::Create(void* native_window, bool half_precision, uint32_t compile_t
           max_viewport_[i] = properties.limits.maxViewportDimensions[i];
         }
       }
+      // D-next-7: AMD's own driver (not Mesa's, under Wine) before Vulkan 1.3.
+      auto get_properties2 = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(
+          platform::VulkanProc("vkGetPhysicalDeviceProperties2"));
+      bool amd_driver = properties.vendorID == 0x1002;
+      if (amd_driver && get_properties2 && properties.apiVersion >= VK_API_VERSION_1_2) {
+        VkPhysicalDeviceDriverProperties driver{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+        VkPhysicalDeviceProperties2 properties2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &driver};
+        get_properties2(vk->GetVkPhysicalDevice(), &properties2);
+        amd_driver = driver.driverID == VK_DRIVER_ID_AMD_PROPRIETARY;
+      }
+      unoptimized_kills_ = amd_driver && properties.apiVersion < VK_API_VERSION_1_3;
+    }
+    const std::string unoptimized_kills = GetSettings().unoptimized_kills.Get();
+    if (unoptimized_kills != "auto") unoptimized_kills_ = unoptimized_kills == "on";
+    if (unoptimized_kills_) {
+      REXLOG_INFO("[native_x_renderer] pipelines whose pixel shader discards pixels compiled without the driver's "
+                  "optimization (D-next-7): {}",
+                  unoptimized_kills == "auto" ? "AMD's driver older than Vulkan 1.3" : "native_x_renderer_unoptimized_kills on");
     }
     REXLOG_INFO("[native_x_renderer] viewports up to {}x{} host pixels (D134)", max_viewport_[0], max_viewport_[1]);
     if (vk) LogMachine(vk->GetVkPhysicalDevice());
@@ -482,7 +504,7 @@ bool Device::Create(void* native_window, bool half_precision, uint32_t compile_t
   // on the way out.
   swap_chain_desc.ColorBufferFormat = TEX_FORMAT_RGBA8_UNORM;
   swap_chain_desc.DepthBufferFormat = TEX_FORMAT_UNKNOWN;
-  // D-next-13: 3 by default; 2 shows each frame up to a refresh sooner with V-Sync.
+  // D-mac-8: 3 by default; 2 shows each frame up to a refresh sooner with V-Sync.
   swap_chain_desc.BufferCount = Uint32(std::clamp(GetSettings().swap_chain_images.Get(), 2, 3));
 #ifdef _WIN32
   Win32NativeWindow window{static_cast<HWND>(native_window)};
@@ -498,7 +520,7 @@ bool Device::Create(void* native_window, bool half_precision, uint32_t compile_t
     return false;
   }
 
-  REXLOG_INFO("[native_x_renderer] swap chain: {} images (native_x_renderer_swap_chain_images {}, D-next-13)",
+  REXLOG_INFO("[native_x_renderer] swap chain: {} images (native_x_renderer_swap_chain_images {}, D-mac-8)",
               swap_chain_->GetDesc().BufferCount, GetSettings().swap_chain_images.Get());
 
   const auto& adapter = device_->GetAdapterInfo();

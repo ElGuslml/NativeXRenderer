@@ -38,6 +38,8 @@ class Device {
   bool dynamic_rendering() const { return dynamic_rendering_; }
   // Whether the game pipelines are linked from parts (graphics pipeline libraries, D132).
   bool pipeline_library() const { return pipeline_library_; }
+  // Whether the pipelines whose pixel shader discards pixels are compiled without the driver's optimization (D-next-7).
+  bool unoptimized_kills() const { return unoptimized_kills_; }
   // The device's VkPhysicalDeviceLimits::maxViewportDimensions, host pixels (D134): 16384 on AMD, 32768 on NVIDIA.
   uint32_t max_viewport_width() const { return max_viewport_[0]; }
   uint32_t max_viewport_height() const { return max_viewport_[1]; }
@@ -50,7 +52,7 @@ class Device {
     return context_;
   }
   // The context with every queued operation run and the clears waiting for the next draw's targets left waiting
-  // (D-next-6): for timestamps and other calls that touch no render target.
+  // (D-mac-1): for timestamps and other calls that touch no render target.
   Diligent::IDeviceContext* context_keeping_clears() const {
     return queue_ ? queue_->DirectKeepingClears() : context_;
   }
@@ -120,6 +122,7 @@ class Device {
   void* window_ = nullptr;
   bool dynamic_rendering_ = false;
   bool pipeline_library_ = false;
+  bool unoptimized_kills_ = false;
   bool device_fault_ = false;  // D190: created with VK_EXT_device_fault
   uint32_t max_viewport_[2] = {16384, 16384};
   Diligent::RefCntAutoPtr<Diligent::IRenderDevice> device_;

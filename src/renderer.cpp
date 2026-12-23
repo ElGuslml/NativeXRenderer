@@ -371,7 +371,7 @@ struct FrameStats {
 
 // GPU time per frame: a duration query around each frame's commands (from one Present to the next), read
 // when the query is reused, kQueries frames later. A query not finished by then is counted as late: the
-// GPU is more than kQueries frames behind the CPU. A frame submitted in parts (D-next-14) has a query for each: a
+// GPU is more than kQueries frames behind the CPU. A frame submitted in parts (D-mac-9) has a query for each: a
 // query cannot span two command buffers.
 class FrameTimer {
  public:
@@ -1402,7 +1402,7 @@ bool FillableTarget(const HostTarget& target) {
 void ClearColorRect(HostTarget* target, Blitter::Rect r, const float color[4]) {
   const std::array<float, 4> rgba{color[0], color[1], color[2], color[3]};
   if (ClipToTarget(*target, r)) {
-    // D-next-6: in the next draw's render pass when that draw binds the target.
+    // D-mac-1: in the next draw's render pass when that draw binds the target.
     RecordQueue* queue = &g_device->queue();
     queue->PushKeepingClears([queue, view = target->view, rgba](IDeviceContext* context) {
       RecordQueue::TargetClear clear;
@@ -2242,9 +2242,9 @@ void ComposePicture(ITextureView* srv, uint32_t width, uint32_t height, uint32_t
     g_present_area[3] = int32_t(height);
     return;
   }
-  // D-next-12: the picture as large as the window in one dimension and not larger in the other (bars and no scaling:
+  // D-mac-7: the picture as large as the window in one dimension and not larger in the other (bars and no scaling:
   // a 16:9 picture on macOS's 16:10 panel at 2x), the ramp straight into its place too. The bars come from the window's
-  // clear, which D-next-6 makes the pass's load action: one pass instead of the ramp into a texture and a copy of it.
+  // clear, which D-mac-1 makes the pass's load action: one pass instead of the ramp into a texture and a copy of it.
   if (srv && width <= window.Width && height <= window.Height &&
       (width == window.Width || height == window.Height) && !g_scaling.active() &&
       GetSettings().present_one_pass.Get()) {
@@ -2319,7 +2319,7 @@ void PresentFrontBuffer(const Command& c, ITextureView* back_buffer) {
   }
 }
 
-// D-next-14: the frame's drawing submitted before the window's image is asked for (native_x_renderer_submit_before_present),
+// D-mac-9: the frame's drawing submitted before the window's image is asked for (native_x_renderer_submit_before_present),
 // where the picture is about to be composed. With one submission a frame, whatever the driver makes it wait for before
 // the composition holds the frame's whole drawing: MoltenVK takes the display's image as it encodes the submission, and
 // with V-Sync that is a refresh after the frame was recorded. DiligentCore resets the command buffer's bindings: the
@@ -3725,7 +3725,7 @@ void ExecuteFrameEnd(const Command& c) {
       logged_clears_in_pass = int(clears_in_pass);
       g_device->queue().Flush();
       g_device->queue().SetClearsInPass(clears_in_pass);
-      REXLOG_INFO("[native_x_renderer] whole-target clears (D-next-6): {}",
+      REXLOG_INFO("[native_x_renderer] whole-target clears (D-mac-1): {}",
                   clears_in_pass ? "in the next draw's render pass when it binds the target"
                                  : "each in a pass of its own");
     }
@@ -3747,7 +3747,7 @@ void ExecuteFrameEnd(const Command& c) {
     static int logged_early = -1;
     if (int(early) != logged_early) {
       logged_early = int(early);
-      REXLOG_INFO("[native_x_renderer] a frame's drawing (D-next-14): {}",
+      REXLOG_INFO("[native_x_renderer] a frame's drawing (D-mac-9): {}",
                   early ? "submitted before the window's image is asked for" : "submitted at Present");
     }
     const bool drain = threaded && GetSettings().display_queue_drain.Get();
@@ -3808,7 +3808,7 @@ void ExecuteFrameEnd(const Command& c) {
   if (g_frames_presented == 1 || g_frames_presented % 600 == 0) {
     const std::array<uint64_t, 2> clears = g_device->queue().TakeClearStats();
     REXLOG_INFO("[native_x_renderer] renderer: frame {}: {} clears ({} target clears in a draw's render pass, {} in "
-                "passes of their own, D-next-6), {} resolves ({} skipped); {} render targets, {} "
+                "passes of their own, D-mac-1), {} resolves ({} skipped); {} render targets, {} "
                 "resolve targets ({} invalidated by guest memory changes, {} kept with their memory unchanged; {} fetches in "
                 "600 frames read guest memory a resolve had written)",
                 frame, g_stats.clears, clears[0], clears[1], g_stats.resolves, g_stats.skipped_resolves, g_targets.count(),

@@ -680,21 +680,21 @@ has the measurements).
       thread names and priority, the window's CAMetalLayer), the swap chain on the layer, guest memory through the SDK's
       `rex::memory`, DiligentCore's SuperResolution without DLSS. Both drivers draw a clean picture: MoltenVK 1.4.2 and
       KosmicKrisp (LunarG's Mesa driver on Metal); KosmicKrisp half MoltenVK's GPU power in a song, 60 FPS steady.
-- [x] D-next-6: a whole target's clear in the next draw's render pass (render encoders 67 -> 60 a frame).
-- [x] D-next-7: no NoContraction in the translated shaders on macOS (MoltenVK's GPU power in a song 9.1 -> 2.0 W;
+- [x] D-mac-1: a whole target's clear in the next draw's render pass (render encoders 67 -> 60 a frame).
+- [x] D-mac-2: no NoContraction in the translated shaders on macOS (MoltenVK's GPU power in a song 9.1 -> 2.0 W;
       MoltenVK now half KosmicKrisp's; Battlefield 1943 Reborn's finding).
-- [x] D-next-8: MoltenVK the Vulkan driver on macOS (`native_x_renderer.macos_driver`).
-- [x] D-next-9: no DiligentCore pipeline cache on macOS, Metal at full concurrency, the list in the `.app`'s Resources
+- [x] D-mac-3: MoltenVK the Vulkan driver on macOS (`native_x_renderer.macos_driver`).
+- [x] D-mac-4: no DiligentCore pipeline cache on macOS, Metal at full concurrency, the list in the `.app`'s Resources
       (the first preparation 76 -> 30 s).
-- [x] D-next-10: no display queue drain (D172) on macOS (GH Warriors of Rock's stutters with the record thread).
-- [x] D-next-11: a spin's pause is `isb` on ARM (`sched_yield` was 1.2 % of a core of the renderer's thread).
-- [x] D-next-12: the letterboxed present in one pass (0.79 -> 0.48 ms a frame of GPU on a 16:10 panel).
-- [x] D-next-13: `native_x_renderer.swap_chain_images` (2 or 3, default 3; 2 halved GH Warriors of Rock's frame rate
+- [x] D-mac-5: no display queue drain (D172) on macOS (GH Warriors of Rock's stutters with the record thread).
+- [x] D-mac-6: a spin's pause is `isb` on ARM (`sched_yield` was 1.2 % of a core of the renderer's thread).
+- [x] D-mac-7: the letterboxed present in one pass (0.79 -> 0.48 ms a frame of GPU on a 16:10 panel).
+- [x] D-mac-8: `native_x_renderer.swap_chain_images` (2 or 3, default 3; 2 halved GH Warriors of Rock's frame rate
       on a MacBook Air M5).
-- [x] D-next-14: a frame's drawing submitted before the window's image is asked for
+- [x] D-mac-9: a frame's drawing submitted before the window's image is asked for
       (`native_x_renderer.submit_before_present`, on on macOS): GH Warriors of Rock's late frames in 13 venues 31 -> 4 of
       39,000.
-- [x] D-next-15: a packet's shader constants copied into the register file at once (half the command processor's thread).
+- [x] D-mac-10: a packet's shader constants copied into the register file at once (half the command processor's thread).
 - [ ] The decisions for the macOS port itself written (the loader, the layer, the present mode and letterbox
       defaults the game sets).
 - [ ] The rest of the tile GPU's cost: depth and stencil stored only when read later; fewer breaks of the main view;
@@ -703,7 +703,7 @@ has the measurements).
 - [ ] The pass timer's timestamps around the uploads read garbage on KosmicKrisp.
 - [ ] The present's latency on macOS: MoltenVK 24 ms of present delay at 60 Hz with FIFO, "Direct" (KosmicKrisp 49 ms,
       "Composited"). GH Warriors of Rock: 27 ms in a song, 22 ms with the record thread off; two
-      swap chain images (D-next-13) halved its frame rate, and with D-next-14 still miss 101 of 3,000 frames.
+      swap chain images (D-mac-8) halved its frame rate, and with D-mac-9 still miss 101 of 3,000 frames.
 
 ## Later
 
@@ -885,6 +885,13 @@ Work left for after the planned phases.
 - [x] No ambient occlusion on a view of cards (D191, 2026-12-04): a view whose depth only blended draws wrote (The
       Beatles: Rock Band's menu, its band as flat silhouettes writing depth over their rectangles) is left without it;
       the drummer's dark box gone, the songs' venues 600 of 600 as before. Left: cards inside a solid scene.
+- [x] AMD's last driver for GCN 1 to 3 (D-next-7, 2026-12-21): its optimizer crashes on pixel shaders that discard; those
+      pipelines are made without optimization there. Reproduced with AMD's compiler in its null device mode. The player's
+      card plays with it.
+- [x] The pipeline a driver crashes on, in the log (D-next-6, 2026-12-21): AMD's 22.6.1 on a Radeon R9 290 crashes inside
+      vkCreateGraphicsPipelines, always at the same place; the log now names the pipeline, its shaders and its state just
+      before the crash report (DiligentCore patch 0016). The player's log named a shadow
+      caster that kills pixels. See D-next-7.
 - [x] A lost device says why (D190, 2026-11-28): VK_EXT_device_fault where the GPU has it; the renderer's existing loss
       check logs the driver's description, faulting addresses and vendor codes. For The Beatles: Rock Band's one loss
       at a song's load, not reproduced in ten runs.
@@ -1141,6 +1148,11 @@ requests 6.9 % (their lock, `VirtualProtect` for uploaded pages); `ApplyRecord` 
 | DiligentCore build integration (target name collisions with the SDK, AVX2, VSync, BC1). | Build or runtime problems. | Known fixes, documented by Hell's Gate (Phase 2, step 1). |
 | SDK presenter and ImGui overlay versus a second swap chain. | Overlay missing, or present conflicts. | Decide in Phase 2, step 4. The overlay can stay on the Xenos path at first. |
 | Parity long tail. | Phase 3 takes longer than estimated. | The Xenos path stays as the fallback, and Native stays optional until parity is reached. |
+
+## License
+
+GPL 3.0 only with additional terms since 2026-12-22 (D-next-8). A new third-party component needs a license compatible
+with it, or a place in `ADDITIONAL-TERMS.md`.
 
 ## Keeping in sync
 

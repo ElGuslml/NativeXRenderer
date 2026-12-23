@@ -175,8 +175,10 @@ struct Pipeline {
 class PipelineCache {
  public:
   // Reads native_x_renderer_binding_cache (D111). `link_from_libraries`: the game pipelines with the resource signature
-  // are linked from parts (D132; the device has graphics pipeline libraries).
-  void Initialize(Diligent::IRenderDevice* device, const PipelineBuffers& buffers, bool link_from_libraries = false);
+  // are linked from parts (D132; the device has graphics pipeline libraries). `unoptimized_kills`: those whose pixel
+  // shader discards pixels are compiled without the driver's optimization (D-next-7).
+  void Initialize(Diligent::IRenderDevice* device, const PipelineBuffers& buffers, bool link_from_libraries = false,
+                  bool unoptimized_kills = false);
   // DiligentCore's pipeline cache the pipelines are compiled with (D42); none by default.
   void SetCache(Diligent::IPipelineStateCache* cache) { cache_ = cache; }
 
@@ -253,6 +255,7 @@ class PipelineCache {
   Diligent::RefCntAutoPtr<Diligent::IPipelineResourceSignature> signature_;  // D131; null when off
   bool binding_cache_ = false;  // D111
   bool link_from_libraries_ = false;  // D132
+  bool unoptimized_kills_ = false;    // D-next-7
   uint32_t binding_set_count_ = 0, set_variables_ = 0;
   uint32_t signature_count_ = 0, own_layout_count_ = 0, variant_count_ = 0;
   bool variant_failure_logged_ = false;

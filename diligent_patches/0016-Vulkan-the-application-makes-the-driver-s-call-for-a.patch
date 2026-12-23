@@ -1,0 +1,135 @@
+From: Gustavo Garcia <44309076+ElGuslml@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 03:00:00 -0600
+Subject: [PATCH] Vulkan: the application makes the driver's call for a graphics
+ pipeline
+
+IRenderDeviceVk::SetCreateGraphicsPipelineCallback gives the application the
+call of vkCreateGraphicsPipelines, with its arguments and the pipeline's name,
+on whatever thread compiles it. NativeXRenderer (its D-next-6) logs with it
+which pipeline a driver crashed on: the name is not among Vulkan's arguments,
+and the crash's stack does not say it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../include/RenderDeviceVkImpl.hpp                   |  6 ++++++
+ .../include/VulkanUtilities/LogicalDevice.hpp        |  9 +++++++++
+ .../GraphicsEngineVulkan/interface/RenderDeviceVk.h  | 20 ++++++++++++++++++++
+ .../src/VulkanUtilities/LogicalDevice.cpp            |  6 +++++-
+ 4 files changed, 40 insertions(+), 1 deletion(-)
+
+diff --git a/Graphics/GraphicsEngineVulkan/include/RenderDeviceVkImpl.hpp b/Graphics/GraphicsEngineVulkan/include/RenderDeviceVkImpl.hpp
+index bd0a9e619..625ed4148 100644
+--- a/Graphics/GraphicsEngineVulkan/include/RenderDeviceVkImpl.hpp
++++ b/Graphics/GraphicsEngineVulkan/include/RenderDeviceVkImpl.hpp
+@@ -258,6 +258,12 @@ public:
+             pCounts[i] = m_PipelineLibraryStats[i].load();
+     }
+ 
++    /// Implementation of IRenderDeviceVk::SetCreateGraphicsPipelineCallback().
++    virtual void DILIGENT_CALL_TYPE SetCreateGraphicsPipelineCallback(CreateGraphicsPipelineCallbackVk Callback) override final
++    {
++        m_LogicalDevice->SetCreateGraphicsPipelineCallback(Callback);
++    }
++
+     // NativeXRenderer's patch (PSO_CREATE_FLAG_VK_LINK_FROM_LIBRARIES): the pipeline library part of `Kind` (0 vertex
+     // input, 1 pre-rasterization shaders, 2 fragment shader, 3 fragment output) with this key, made by `Create` the
+     // first time it is asked for, under the part's own lock (other parts are made meanwhile). VK_NULL_HANDLE if it
+diff --git a/Graphics/GraphicsEngineVulkan/include/VulkanUtilities/LogicalDevice.hpp b/Graphics/GraphicsEngineVulkan/include/VulkanUtilities/LogicalDevice.hpp
+index dddf3853e..016244e2b 100644
+--- a/Graphics/GraphicsEngineVulkan/include/VulkanUtilities/LogicalDevice.hpp
++++ b/Graphics/GraphicsEngineVulkan/include/VulkanUtilities/LogicalDevice.hpp
+@@ -27,6 +27,7 @@
+ 
+ #pragma once
+ 
++#include <atomic>
+ #include <memory>
+ #include "PhysicalDevice.hpp"
+ 
+@@ -250,6 +251,11 @@ public:
+     const VkPhysicalDeviceFeatures& GetEnabledFeatures() const { return m_EnabledFeatures; }
+     const ExtensionFeatures&        GetEnabledExtFeatures() const { return m_EnabledExtFeatures; }
+ 
++    // NativeXRenderer's patch: IRenderDeviceVk::SetCreateGraphicsPipelineCallback (CreateGraphicsPipelineCallbackVk).
++    using CreateGraphicsPipelineCallback = VkResult (*)(PFN_vkCreateGraphicsPipelines, VkDevice, VkPipelineCache, const VkGraphicsPipelineCreateInfo*, const VkAllocationCallbacks*, VkPipeline*, const char*);
++
++    void SetCreateGraphicsPipelineCallback(CreateGraphicsPipelineCallback Callback) { m_CreateGraphicsPipelineCallback.store(Callback); }
++
+ private:
+     LogicalDevice(const CreateInfo& CI);
+ 
+@@ -266,6 +272,9 @@ private:
+     const VkAllocationCallbacks* const m_VkAllocator;
+     const VkPhysicalDeviceFeatures     m_EnabledFeatures;
+     ExtensionFeatures                  m_EnabledExtFeatures = {};
++
++    std::atomic<CreateGraphicsPipelineCallback> m_CreateGraphicsPipelineCallback{nullptr};
++
+     std::vector<VkPipelineStageFlags>  m_SupportedStagesMask;
+     std::vector<VkAccessFlags>         m_SupportedAccessMask;
+ };
+diff --git a/Graphics/GraphicsEngineVulkan/interface/RenderDeviceVk.h b/Graphics/GraphicsEngineVulkan/interface/RenderDeviceVk.h
+index 85157634f..a2a5f03e5 100644
+--- a/Graphics/GraphicsEngineVulkan/interface/RenderDeviceVk.h
++++ b/Graphics/GraphicsEngineVulkan/interface/RenderDeviceVk.h
+@@ -34,6 +34,17 @@
+ 
+ DILIGENT_BEGIN_NAMESPACE(Diligent)
+ 
++/// Creates a graphics pipeline in place of the device's own call of vkCreateGraphicsPipelines (`Create`), with its
++/// arguments and the pipeline's name, and returns its result. Called from any thread.
++/// See IRenderDeviceVk::SetCreateGraphicsPipelineCallback().
++typedef VkResult (*CreateGraphicsPipelineCallbackVk)(PFN_vkCreateGraphicsPipelines       Create,
++                                                     VkDevice                            vkDevice,
++                                                     VkPipelineCache                     vkCache,
++                                                     const VkGraphicsPipelineCreateInfo* pCreateInfo,
++                                                     const VkAllocationCallbacks*        pAllocator,
++                                                     VkPipeline*                         pPipeline,
++                                                     const char*                         Name);
++
+ // {AB8CF3A6-D959-41C1-AE00-A58AE9820E6A}
+ static DILIGENT_CONSTEXPR INTERFACE_ID IID_RenderDeviceVk =
+     {0xab8cf3a6, 0xd959, 0x41c1, {0xae, 0x0, 0xa5, 0x8a, 0xe9, 0x82, 0xe, 0x6a}};
+@@ -193,6 +204,14 @@ DILIGENT_BEGIN_INTERFACE(IRenderDeviceVk, IRenderDevice)
+     ///                        could not be linked (made whole).
+     VIRTUAL void METHOD(GetPipelineLibraryStats)(THIS_
+                                                  Uint32* pCounts) CONST PURE;
++
++    /// Sets the function that makes the device's graphics pipelines from now on (null: the device itself does).
++
++    /// \param [in] Callback - see CreateGraphicsPipelineCallbackVk.
++    ///
++    /// For an application that must know which pipeline the driver was given when it does not come back.
++    VIRTUAL void METHOD(SetCreateGraphicsPipelineCallback)(THIS_
++                                                           CreateGraphicsPipelineCallbackVk Callback) PURE;
+ };
+ DILIGENT_END_INTERFACE
+ 
+@@ -214,6 +233,7 @@ DILIGENT_END_INTERFACE
+ #    define IRenderDeviceVk_GetDXCompiler(This)                       CALL_IFACE_METHOD(RenderDeviceVk, GetDXCompiler,                  This)
+ #    define IRenderDeviceVk_GetMemoryUsage(This, ...)                 CALL_IFACE_METHOD(RenderDeviceVk, GetMemoryUsage,                 This, __VA_ARGS__)
+ #    define IRenderDeviceVk_GetPipelineLibraryStats(This, ...)        CALL_IFACE_METHOD(RenderDeviceVk, GetPipelineLibraryStats,        This, __VA_ARGS__)
++#    define IRenderDeviceVk_SetCreateGraphicsPipelineCallback(This, ...) CALL_IFACE_METHOD(RenderDeviceVk, SetCreateGraphicsPipelineCallback, This, __VA_ARGS__)
+ 
+ // clang-format on
+ 
+diff --git a/Graphics/GraphicsEngineVulkan/src/VulkanUtilities/LogicalDevice.cpp b/Graphics/GraphicsEngineVulkan/src/VulkanUtilities/LogicalDevice.cpp
+index 9d3a7a882..3f30ff322 100644
+--- a/Graphics/GraphicsEngineVulkan/src/VulkanUtilities/LogicalDevice.cpp
++++ b/Graphics/GraphicsEngineVulkan/src/VulkanUtilities/LogicalDevice.cpp
+@@ -292,7 +292,11 @@ PipelineWrapper LogicalDevice::CreateGraphicsPipeline(const VkGraphicsPipelineCr
+ 
+     VkPipeline vkPipeline = VK_NULL_HANDLE;
+ 
+-    VkResult err = vkCreateGraphicsPipelines(m_VkDevice, cache, 1, &PipelineCI, m_VkAllocator, &vkPipeline);
++    const CreateGraphicsPipelineCallback Callback = m_CreateGraphicsPipelineCallback.load();
++
++    VkResult err = Callback != nullptr ?
++        Callback(vkCreateGraphicsPipelines, m_VkDevice, cache, &PipelineCI, m_VkAllocator, &vkPipeline, DebugName) :
++        vkCreateGraphicsPipelines(m_VkDevice, cache, 1, &PipelineCI, m_VkAllocator, &vkPipeline);
+     CHECK_VK_ERROR_AND_THROW(err, "Failed to create graphics pipeline '", DebugName, '\'');
+ 
+     if (*DebugName != 0)
+-- 
+2.39.0.windows.2
+

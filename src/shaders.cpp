@@ -63,7 +63,7 @@ bool ShaderCache::Initialize(IRenderDevice* device, const RenderScale& scale, bo
   scale_ = scale;
   scale_in_constants_ = scale_in_constants;
   no_contraction_ = GetSettings().no_contraction.Get();
-  REXLOG_INFO("[native_x_renderer] shader arithmetic decorated NoContraction (D-next-7): {}",
+  REXLOG_INFO("[native_x_renderer] shader arithmetic decorated NoContraction (D-mac-2): {}",
               no_contraction_ ? "yes (the console's rounding, no fused multiply-adds)"
                               : "no (fused multiply-adds; the position output invariant)");
   // What the device created by device.cpp has. DiligentCore enables neither clip and cull distances nor
