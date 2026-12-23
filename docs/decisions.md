@@ -7275,3 +7275,21 @@ source project. The vendored third-party code keeps its licenses; versions publi
 
 **Alternatives:** MPL 2.0 (closed games could use it, publishing only their changes to its files); Apache 2.0 with a
 `NOTICE` (credit only).
+
+## D-next-9 — A game's own copy of a texture takes the folder's image of its original (2026-12-23, Gustavo)
+
+**Context:** D176 knows a texture by its bytes. GH Warriors of Rock gives each player's highway a copy of the highway's texture
+with one byte changed, so that each has a hash of its own to replace (D177). An image in the folder named by the
+original's hash, which players know, was then never drawn in a song.
+
+**Decision:** `SetTextureCopy(copy, original)`, from any thread: the texture of hash `copy` is the game's copy of `original`.
+`TextureReplacements::Find` looks for the copy's hash first in the game's choices (D177), then in the folder's images, and only then for
+the original's in the folder's. The game's choice for the original is not taken: a game that chooses by copy has said what each shows. A
+copy of a copy is not followed.
+
+**Alternatives:** the game looking for the image in the folder and choosing it for each copy (the folder's rules written twice, the
+image decoded and kept twice); the hash of the first bytes only (every texture's name changed); the copies equal to the original
+(one picture for all the players).
+
+**Results:** GH Warriors of Rock, an image named `38E266C86DB5FC0C`, with no picture chosen in the game's gallery: before,
+not drawn in a song; now on the player's highway ("texture 566584F765B5852A: drawn with ..." in the log). Tried with one player.

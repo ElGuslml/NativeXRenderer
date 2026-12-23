@@ -369,5 +369,9 @@ inline constexpr float kAutoLeast = 0.35f;
 void ReplaceTexture(uint64_t hash, const std::filesystem::path& image, float brightness);
 // The same image decoded now, not shown, so a later ReplaceTexture with it is at once. Two at most are kept.
 void PreloadTextureImage(const std::filesystem::path& image, float brightness);
+// D-next-9: the texture whose base level hashes to `copy` is the game's own copy of `original` with other bytes. While
+// ReplaceTexture chose nothing for the copy, and the folder has no image named by its hash, it is drawn with the folder's
+// image for the original (D176). A copy of a copy is not followed. From any thread; nothing without NativeXRenderer.
+void SetTextureCopy(uint64_t copy, uint64_t original);
 
 }  // namespace native_x_renderer

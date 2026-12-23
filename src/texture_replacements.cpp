@@ -144,6 +144,17 @@ class Choices {
     QueueLocked({image, brightness});
   }
 
+  void SetCopy(uint64_t copy, uint64_t original) {
+    std::lock_guard lock(mutex_);
+    copies_[copy] = original;
+    ++version_;
+  }
+
+  std::unordered_map<uint64_t, uint64_t> Copies() {
+    std::lock_guard lock(mutex_);
+    return copies_;
+  }
+
   uint64_t version() const { return version_.load(std::memory_order_acquire); }
 
   // The requests, with each image decoded so far (null while it is not).
@@ -213,6 +224,7 @@ class Choices {
   std::deque<Wanted> queue_;
   std::vector<std::pair<Wanted, std::shared_ptr<const TextureReplacements::Decoded>>> cache_;
   std::unordered_map<uint64_t, Wanted> requested_;
+  std::unordered_map<uint64_t, uint64_t> copies_;  // D-next-9: a copy's hash, its original's
   std::atomic<uint64_t> version_{0};
 };
 
@@ -230,6 +242,8 @@ void ReplaceTexture(uint64_t hash, const std::filesystem::path& image, float bri
 void PreloadTextureImage(const std::filesystem::path& image, float brightness) {
   TheChoices().Preload(image, brightness);
 }
+
+void SetTextureCopy(uint64_t copy, uint64_t original) { TheChoices().SetCopy(copy, original); }
 
 TextureReplacements::~TextureReplacements() {
   if (worker_.joinable()) worker_.join();
@@ -345,6 +359,7 @@ void TextureReplacements::BeginFrame() {
   uint64_t version;
   std::vector<Choices::Request> requests = choices.Requests(version);
   chosen_version_ = version;
+  copies_ = choices.Copies();
   for (const Choices::Request& request : requests) {
     auto it = chosen_.find(request.hash);
     if (request.wanted.image.empty()) {
@@ -392,6 +407,11 @@ ITextureView* TextureReplacements::Find(uint64_t hash) {
   if (chosen != chosen_.end()) return chosen->second.view;
   if (replacements_.empty()) return nullptr;
   auto it = replacements_.find(hash);
+  if (it == replacements_.end()) {
+    // D-next-9: the game's copy of a texture, by the original's image.
+    auto copy = copies_.find(hash);
+    if (copy != copies_.end()) it = replacements_.find(copy->second);
+  }
   if (it == replacements_.end()) return nullptr;
   if (!it->second.used) {
     it->second.used = true;

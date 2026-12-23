@@ -35,7 +35,7 @@ The functions, grouped by use:
 | Tool modes | `ToolModeRequested`, `RunToolMode` |
 | State | `Renders`, `AspectFactor` |
 | From the game's hooks | `SetGameAspectBox`, `BeginView`, `EndViewGeometry`, `ResetTemporalHistory`, `SetMainActivity` |
-| Textures | `ReplaceTexture`, `PreloadTextureImage` (and `kAutoBrightness`, `kAutoLuminance`, `kAutoLeast`) |
+| Textures | `ReplaceTexture`, `PreloadTextureImage`, `SetTextureCopy` (and `kAutoBrightness`, `kAutoLuminance`, `kAutoLeast`) |
 
 ## The profile
 

@@ -33,6 +33,11 @@ that line.
   open source under GPL 3.0 and keep the credit in [`ADDITIONAL-TERMS.md`](ADDITIONAL-TERMS.md). Earlier versions
   stay MIT.
 
+### Added
+
+- `SetTextureCopy` (D-next-9): a texture that is the game's own copy of another takes the folder's image named by the
+  original's hash.
+
 ## 0.12.1 (2026-12-08)
 
 A patch release of the 0.12 line: nothing changes on the game's side. It builds with ElGuslml/rexglue-sdk's `main` from

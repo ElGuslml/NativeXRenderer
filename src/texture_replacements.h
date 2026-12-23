@@ -8,6 +8,7 @@
 // - D177, the game's choice at run time (native_x_renderer.h's ReplaceTexture, PreloadTextureImage): any image file for
 //   a hash, with a brightness, changed whenever the game asks (a random note highway per song); it wins over the
 //   folder's.
+// A texture the game copied with other bytes takes the folder's image of its original (SetTextureCopy, D-next-9).
 // Images are drawn at their own size, with mips made on the CPU. native_x_renderer_texture_log logs each texture's
 // hash, format and size the first time it loads; native_x_renderer_texture_dump writes it as a DDS file.
 
@@ -70,6 +71,7 @@ class TextureReplacements {
   std::atomic<bool> pending_{false};
   std::unordered_map<uint64_t, Replacement> replacements_;  // D176's, the renderer thread's
   std::unordered_map<uint64_t, Replacement> chosen_;        // D177's, the renderer thread's
+  std::unordered_map<uint64_t, uint64_t> copies_;            // D-next-9's, the renderer thread's: copy -> original
   uint64_t chosen_version_ = 0;                              // the requests' version applied
   // D177: textures replaced while queued draws or the record thread may still name their views, freed later.
   std::vector<std::pair<uint64_t, Diligent::RefCntAutoPtr<Diligent::ITexture>>> retired_;
