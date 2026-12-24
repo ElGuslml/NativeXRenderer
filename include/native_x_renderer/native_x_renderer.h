@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <string>
 #include <vector>
 
 #include <rex/result.h>
@@ -373,5 +374,14 @@ void PreloadTextureImage(const std::filesystem::path& image, float brightness);
 // ReplaceTexture chose nothing for the copy, and the folder has no image named by its hash, it is drawn with the folder's
 // image for the original (D176). A copy of a copy is not followed. From any thread; nothing without NativeXRenderer.
 void SetTextureCopy(uint64_t copy, uint64_t original);
+// D-next-10: folders of images over the game's textures, each image named by a texture's hash as in D176's folder: a
+// game's mod packs. A later pack's image wins over an earlier one's; D176's own folder wins over all of them, and
+// ReplaceTexture over everything. `name`: the pack's, for the log. Called before the renderer starts; nothing without
+// NativeXRenderer.
+struct TexturePack {
+  std::string name;
+  std::filesystem::path folder;
+};
+void SetTexturePacks(std::vector<TexturePack> packs);
 
 }  // namespace native_x_renderer

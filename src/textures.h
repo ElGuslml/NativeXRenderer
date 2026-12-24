@@ -110,12 +110,12 @@ class Textures {
   // The look-ups themselves.
   Diligent::ITextureView* FindView(const rex::xenos::TextureFetch& fetch, uint32_t fetch_constant,
                                    rex::xenos::FetchOpDimension dimension, bool is_signed, uint8_t& kind,
-                                   bool& guest_read, uint32_t& packed_address);
+                                   bool& guest_read, uint32_t& packed_address, bool& image_mips);
   void FindSwizzle(uint32_t fetch_constant, const rex::xenos::TextureFetch& fetch,
                    uint32_t& swizzle, uint8_t& signs) const;
   Diligent::ISampler* FindSampler(const rex::xenos::TextureFetch& fetch,
                                   const rex::gpu::SPIRVShader::SamplerBinding& binding, float lod_bias,
-                                  bool point);
+                                  bool point, bool image_mips);
   // Whether the fetch reads a depth resolve's words as k_8_8_8_8 (D64): sampled at the nearest texel (D113).
   bool ReadsPacked(uint32_t fetch_constant, const rex::xenos::TextureFetch& fetch);
   // The resolved textures' queued invalidations applied, and a new generation of kept look-ups when the
@@ -141,6 +141,7 @@ class Textures {
     uint8_t kind;     // the Stats counter it counts in: resolved, guest, placeholders, other dimension
     bool guest_read;  // ResolvedTextures::NoteGuestRead for the fetch's address
     uint32_t packed_address;  // a depth resolve's words (D64): its address, for TakePackedRead
+    bool image_mips = false;  // an image in the game texture's place, with mips (D-next-10)
   };
   struct SwizzleFound {
     uint32_t swizzle;

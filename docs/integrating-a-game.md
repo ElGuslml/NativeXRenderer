@@ -160,6 +160,10 @@ Its offset, and the order of the dirty masks, change between XDK versions: read 
       (`<game>_fence_stamps_unwatched`) for the way back.
 - [ ] Launcher row for the renderer. Make it the default only after a full play test (POTCAWE: D56). If
       NativeXRenderer cannot start, the Xenos path draws.
+- [ ] Players' images over the game's textures (optional): `native_x_renderer_texture_replacements` names a folder of them
+      (D176). A game with mod packs hands each pack's folder of images to `SetTexturePacks` before the renderer starts
+      (D-next-10; GH Warriors of Rock's `ConfigureModPacks`). If the game changes a copy of a texture (another hash), call
+      `SetTextureCopy` for it (D-next-9).
 - [ ] A pipeline list (optional, D129, D133), so that a first run does not compile at its draws. Find the game's files
       with its compiled shaders: XDK shader containers start with 0x102A, the compiler's version byte, then 0x00 (pixel)
       or 0x01 (vertex), at a dword, and a scan of the game data for them shows where they are (the Guitar Hero games keep

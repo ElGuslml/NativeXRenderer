@@ -388,8 +388,17 @@ class Settings final : public rex::SettingOwner {
   // texture_replacements.cpp
   REX_SETTING(std::string, texture_replacements, "",
               "A folder of images that replace the game's textures (D176): each named by the hash "
-                      "native_x_renderer_texture_log gives (16 hexadecimal digits, then anything), .png, .jpg, .jpeg, "
-                      ".bmp or .tga, subfolders too; relative to the game's executable. Empty: none");
+                      "native_x_renderer_texture_log gives (16 hexadecimal digits, then anything), .dds, .png, .jpg, "
+                      ".jpeg, .bmp or .tga, subfolders too; relative to the game's executable. Empty: none");
+  // texture_replacements.cpp
+  REX_SETTING(i32, texture_memory_mb, 0,
+              "The video memory the images that replace the game's textures may take, in MB (D-next-10): above it, the "
+                    "ones not drawn for a while are given up for the ones the game draws. 0: a quarter of the GPU's, "
+                    "from 256 MB to 4 GB (an eighth of a GPU's that shares the PC's memory, 1 GB at most)");
+  // texture_replacements.cpp
+  REX_SETTING(bool, texture_reload, false,
+              "Look at the folders of images that replace the game's textures twice a second and read again what "
+                    "changed, to see an image as it is drawn (D-next-10)");
   // texture_replacements.cpp
   REX_SETTING(bool, texture_log, false,
               "Log each texture the first time it loads: the hash of its base level that names a replacement "
@@ -506,6 +515,8 @@ inline constexpr struct {
     {"native_x_renderer_specialize", "native_x_renderer.specialize"},
     {"native_x_renderer_packet_data_physical", "native_x_renderer.packet_data_physical"},
     {"native_x_renderer_texture_replacements", "native_x_renderer.texture_replacements"},
+    {"native_x_renderer_texture_memory_mb", "native_x_renderer.texture_memory_mb"},
+    {"native_x_renderer_texture_reload", "native_x_renderer.texture_reload"},
     {"native_x_renderer_texture_log", "native_x_renderer.texture_log"},
     {"native_x_renderer_texture_dump", "native_x_renderer.texture_dump"},
     {"native_x_renderer_prepare_pipelines", "native_x_renderer.prepare_pipelines"},

@@ -7293,3 +7293,53 @@ image decoded and kept twice); the hash of the first bytes only (every texture's
 
 **Results:** GH Warriors of Rock, an image named `38E266C86DB5FC0C`, with no picture chosen in the game's gallery: before,
 not drawn in a song; now on the player's highway ("texture 566584F765B5852A: drawn with ..." in the log). Tried with one player.
+
+## D-next-10 — Packs of images for the game's textures: read at their first use, within a memory budget (2026-12-23, Gustavo)
+
+**Context:** D176's folder was made for a few images. It decoded all of them at the start, kept them for good, took only
+PNG and JPEG (later BMP and TGA), and only for textures whose host format is RGBA: normal maps (DXN) and one or two
+channel textures (k_8, k_8_8) stayed the game's. It also handed the image to a shader that still applies the
+guest's swizzle, so a texture the game keeps as B, G, R, A (8_8_8_8, 1_5_5_5) showed the image's red as blue. GH Warriors
+of Rock's texture tool (GHWoR: UE - Texture Studio) makes packs of up to every texture of the game: 9,334 different ones.
+
+**Decision:**
+- **Several folders** (`SetTexturePacks`, before the renderer starts): the game's packs in order, a later one's image over an
+  earlier one's, then D176's own folder over all of them, and D177's choices over everything. Within one folder, the first
+  by path, as before. The log says how many images each has and how many a later folder covers.
+- **DDS files** as they are, with their mips: BC1 to BC5, BC7 and 8-bit RGBA or BGRA (`src/texture_images.cpp`); of any
+  size, a multiple of 4 or not, as the console's own. Their sRGB formats are read as the plain ones: the
+  game's textures carry no such mark. An RGBA one of a single level, and every PNG, JPEG, BMP or TGA, gets its mips made.
+- **Read when first drawn:** `Find` asks for an image the first time the game draws its texture, and the game's own is drawn
+  until the worker has read it and made its texture (a frame or two). Up to 64 images are read at the start, as D176 did.
+- **A memory budget,** `texture_memory_mb`: 0 takes a quarter of the GPU's memory, from 256 MB to 4 GB (an eighth, at most 1 GB, on
+  a GPU that shares the PC's). An image over it waits; every 30 frames, the images not drawn for 300 frames are given up for
+  the waiting ones, the longest unused first. With every image in use, the ones left over stay the game's, and the log says it once.
+- **An image is what the screen shows.** The shader's swizzle stays the guest texture's (D146's variants), and the image's
+  view is made with the opposite order of channels: `Find` takes the fetch's host swizzle. That lets every flat format in, and gives an
+  alpha-only k_8 the image's alpha. BC4 and BC5 files are the exception: they hold the texture's own channels
+  (a normal map's X and Y). A gray texture (k_8, k_8_8) takes the image's red as its gray.
+- **The image's mips are used** where the game samples the texture's base level only (`kBaseMap`): its sampler stops at level
+  0.25, and an image four times larger would shimmer. Only for a texture an image replaces.
+- **`texture_reload`** (off): the worker looks at the folders twice a second and applies what changed once two looks
+  agree, so that a file is not read half written. For making images with the game open.
+- `texture_dump` writes 8_8_8_8 files with the colors as drawn, and at the texture's first draw instead of its load: a dumped
+  file, changed and put back, shows as it was dumped.
+
+**Alternatives:** changing the shader's swizzle constant for a replaced texture (the view is per texture already, the
+constant per draw, and a kept draw would need both); a DDS of the guest's own layout (the player's tools do not write
+it); BC1 to BC3 encoding of PNGs when loading (slow, and worse than what a tool does offline).
+
+**Results** (GH Warriors of Rock, 1280x720, RTX 4070 Ti):
+- **A pack with every texture of the game** (9,310 DDS files, 1.1 GB): found in 30 ms, up to 487 read in a run to a song, 40 MB in
+  use. On the song list, the frame with the pack and the one without it differ as two frames of the same do (0.17 and 0.13
+  of 255 on average).
+- **Colors:** the fret bars (8_8_8_8) replaced by a red PNG are red; they were blue.
+- **Budget:** the same pack held to 12 MB: 276 images read, 111 given up, 156 waiting in a song, which looks as the console's.
+- **Damaged files:** 291,514 images cut or with bytes changed, read under the address and undefined behavior sanitizers: no error.
+- **Order and reload:** with three packs, the image of the last one is drawn; taking its file away shows the one below in about a
+  second, and taking them all away the game's own.
+
+**Limits:**
+- Not for signed readings, cubes and 3D textures, nor on the Xenos path.
+- An image's memory is counted from the file's header; the packs' folders are read once unless `texture_reload` is on.
+- A device without BC formats draws the game's own for the compressed files, with a warning.

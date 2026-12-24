@@ -201,6 +201,8 @@ The ones players change most:
 | `window_present_mode` | `vsync` | With V-Sync, the mode in a window that does not cover its display (`mailbox` avoids the compositor's stalls) |
 | `nvidia_present_method` | empty | NVIDIA's Vulkan present method for the game's executable: `native`, `dxgi`, `auto` |
 | `texture_replacements` | empty | A folder of images that replace the game's textures, named by their hash |
+| `texture_memory_mb` | `0` | The video memory those images may take, in MB; 0 is a share of the GPU's |
+| `texture_reload` | `false` | Read again the images that change while the game runs |
 
 ## Bring-up tools
 

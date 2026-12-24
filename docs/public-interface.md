@@ -35,7 +35,7 @@ The functions, grouped by use:
 | Tool modes | `ToolModeRequested`, `RunToolMode` |
 | State | `Renders`, `AspectFactor` |
 | From the game's hooks | `SetGameAspectBox`, `BeginView`, `EndViewGeometry`, `ResetTemporalHistory`, `SetMainActivity` |
-| Textures | `ReplaceTexture`, `PreloadTextureImage`, `SetTextureCopy` (and `kAutoBrightness`, `kAutoLuminance`, `kAutoLeast`) |
+| Textures | `ReplaceTexture`, `PreloadTextureImage`, `SetTextureCopy`, `SetTexturePacks` with `TexturePack` (and `kAutoBrightness`, `kAutoLuminance`, `kAutoLeast`) |
 
 ## The profile
 
@@ -53,7 +53,7 @@ alias of its new name. Each setting's full description is in [`src/settings.h`](
 `enabled`, `antialiasing`, `dlss_model`, `resolution_scale`, `scene_scale`, `scaling`, `sharpness`, `ao`,
 `ao_strength`, `ao_resolution`, `ao_denoise`, `ao_denoise_blur`, `ao_noise_moves`, `frame_generation`, `present_mode`,
 `window_present_mode`, `nvidia_present_method`, `fill_screen`, `aspect`, `texture_lod_bias`, `upscaler_lod_bias`,
-`shadow_scale`, `texture_replacements`, `pipeline_storage`.
+`shadow_scale`, `texture_replacements`, `texture_memory_mb`, `texture_reload`, `pipeline_storage`.
 
 **Game choices: public.** A game sets them in its own configuration to fit its engine:
 

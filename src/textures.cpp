@@ -122,7 +122,8 @@ ITextureView* Textures::View(uint32_t fetch_constant, const xenos::TextureFetch&
   if (!kept.Matches(fetch, generation_)) {
     ViewFound found;
     found.view =
-        FindView(fetch, fetch_constant, dimension, is_signed, found.kind, found.guest_read, found.packed_address);
+        FindView(fetch, fetch_constant, dimension, is_signed, found.kind, found.guest_read, found.packed_address,
+                 found.image_mips);
     kept.Keep(fetch, generation_, found);
   } else if (kept.value.guest_read) {
     resolved_->NoteGuestRead(fetch.base_address << 12);  // counted per fetch, as when it is looked up
@@ -147,7 +148,7 @@ void Textures::Replay(const DrawRecord& record) {
 
 ITextureView* Textures::FindView(const xenos::TextureFetch& fetch, uint32_t fetch_constant,
                                  xenos::FetchOpDimension dimension, bool is_signed, uint8_t& kind, bool& guest_read,
-                                 uint32_t& packed_address) {
+                                 uint32_t& packed_address, bool& image_mips) {
   guest_read = false;
   packed_address = 0;
   bool flat = dimension != xenos::FetchOpDimension::k3DOrStacked && dimension != xenos::FetchOpDimension::kCube;
@@ -188,7 +189,7 @@ ITextureView* Textures::FindView(const xenos::TextureFetch& fetch, uint32_t fetc
     }
   }
   bool other_dimension;
-  if (ITextureView* view = guest_->GetView(fetch_constant, dimension, is_signed, other_dimension)) {
+  if (ITextureView* view = guest_->GetView(fetch_constant, dimension, is_signed, other_dimension, image_mips)) {
     kind = 1;
     return view;
   }
@@ -273,15 +274,19 @@ void Textures::FindSwizzle(uint32_t fetch_constant, const xenos::TextureFetch& f
 ISampler* Textures::Sampler(const xenos::TextureFetch& fetch,
                             const rex::gpu::SPIRVShader::SamplerBinding& binding, float lod_bias) {
   bool point = ReadsPacked(binding.fetch_constant, fetch);
+  // D-next-10: the fetch constant's flat, unsigned view, looked up before the draw's samplers.
+  const Kept<ViewFound>& view = views_[binding.fetch_constant * 3 * 2];
+  const bool image_mips = view.Matches(fetch, generation_) && view.value.image_mips;
   std::array<uint32_t, 9> key;
   std::memcpy(key.data(), &fetch, sizeof(fetch));
   key[6] = uint32_t(binding.fetch_constant) | uint32_t(binding.mag_filter) << 5 | uint32_t(binding.min_filter) << 7 |
-           uint32_t(binding.mip_filter) << 9 | uint32_t(binding.aniso_filter) << 11 | uint32_t(point) << 14;
+           uint32_t(binding.mip_filter) << 9 | uint32_t(binding.aniso_filter) << 11 | uint32_t(point) << 14 |
+           uint32_t(image_mips) << 15;
   std::memcpy(&key[7], &lod_bias, sizeof(lod_bias));
   key[8] = uint32_t(internal::Guest().anisotropic_override());
   SamplerKept& kept = samplers_kept_[(key[6] * UINT32_C(0x9E3779B1)) >> 25];
   if (!kept.sampler || kept.key != key) {
-    kept.sampler = FindSampler(fetch, binding, lod_bias, point);
+    kept.sampler = FindSampler(fetch, binding, lod_bias, point, image_mips);
     kept.key = key;
   }
   return kept.sampler;
@@ -305,7 +310,8 @@ bool Textures::ReadsPacked(uint32_t fetch_constant, const xenos::TextureFetch& f
 }
 
 ISampler* Textures::FindSampler(const xenos::TextureFetch& fetch,
-                                const rex::gpu::SPIRVShader::SamplerBinding& binding, float lod_bias, bool point) {
+                                const rex::gpu::SPIRVShader::SamplerBinding& binding, float lod_bias, bool point,
+                                bool image_mips) {
   // As the SDK's texture caches derive it (GetSamplerParameters), without the host format checks.
   xenos::ClampMode clamp_x, clamp_y, clamp_z;
   texture_util::GetClampModesForDimension(fetch, clamp_x, clamp_y, clamp_z);
@@ -315,6 +321,8 @@ ISampler* Textures::FindSampler(const xenos::TextureFetch& fetch,
   xenos::TextureFilter mag = pick(binding.mag_filter, fetch.mag_filter);
   xenos::TextureFilter min = pick(binding.min_filter, fetch.min_filter);
   xenos::TextureFilter mip = pick(binding.mip_filter, fetch.mip_filter);
+  // D-next-10: an image larger than the texture it replaces needs its mips where the game used none.
+  if (image_mips && mip == xenos::TextureFilter::kBaseMap) mip = xenos::TextureFilter::kLinear;
   xenos::AnisoFilter aniso = binding.aniso_filter == xenos::AnisoFilter::kUseFetchConst ? fetch.aniso_filter
                                                                                          : binding.aniso_filter;
   if (point) {

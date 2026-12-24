@@ -69,7 +69,8 @@ namespace texture_util = rg::texture_util;
 namespace {
 
 // D176: a 2D texture's base level written as a DDS file named by its hash, untiled and in the host's byte order (the
-// DXT blocks as they are), for finding the texture to replace. DXT1, DXT2/3, DXT4/5 and 8_8_8_8 only.
+// DXT blocks as they are, 8_8_8_8 with its colors as the shader gets them: D-next-10), for finding the texture to
+// replace. DXT1, DXT2/3, DXT4/5 and 8_8_8_8 only.
 struct DumpedKey {
   xenos::TextureFormat format;
   uint32_t width, height, depth;
@@ -79,7 +80,7 @@ struct DumpedKey {
 };
 
 void DumpTexture(const DumpedKey& key, const texture_util::TextureGuestLayout& layout, const uint8_t* guest,
-                 uint64_t hash) {
+                 uint64_t hash, uint32_t swizzle) {
   const xenos::TextureFormat format = key.format;
   const char* four_cc = format == xenos::TextureFormat::k_DXT1     ? "DXT1"
                         : format == xenos::TextureFormat::k_DXT2_3 ? "DXT3"
@@ -120,6 +121,10 @@ void DumpTexture(const DumpedKey& key, const texture_util::TextureGuestLayout& l
           break;
         default:
           break;
+      }
+      if (!four_cc) {
+        const uint8_t from[8] = {dst[0], dst[1], dst[2], dst[3], 0, 255, 0, 0};
+        for (uint32_t i = 0; i < 4; ++i) dst[i] = from[(swizzle >> (3 * i)) & 7];
       }
     }
   }
@@ -439,7 +444,7 @@ bool GuestTextures::Initialize() {
       pipeline = {};
     }
   }
-  // D176's folder, if any, and D177's choices of the game, at any time.
+  // The folders' images, if any (D176, D-next-10), and D177's choices of the game, at any time.
   replacements_ = std::make_unique<TextureReplacements>();
   replacements_->Initialize(device_);
   return true;
@@ -472,8 +477,8 @@ void GuestTextures::UpdateHostTextureBindings(uint32_t fetch_constant_mask) {
 }
 
 ITextureView* GuestTextures::GetView(uint32_t fetch_constant, xenos::FetchOpDimension dimension, bool is_signed,
-                                     bool& other_dimension) {
-  other_dimension = false;
+                                     bool& other_dimension, bool& image_mips) {
+  other_dimension = image_mips = false;
   const TextureBinding* binding = GetValidTextureBinding(fetch_constant);
   if (!binding || !binding->texture) return nullptr;
   xenos::DataDimension data = binding->key.dimension;
@@ -495,12 +500,24 @@ ITextureView* GuestTextures::GetView(uint32_t fetch_constant, xenos::FetchOpDime
   }
   auto* texture = static_cast<HostTexture*>(binding->texture);
   texture->MarkAsUsed();
-  // D176, D177: an image for the base level's hash, for a flat texture whose host components are the guest's (RGBA:
-  // the shader's swizzle and sign constants, D146, stay right for an RGBA8 image); not for a signed reading.
+  // D176, D177: an image for the base level's hash, for a flat texture; not for a signed reading. The shader's swizzle and
+  // sign constants (D146) stay the guest texture's: the image's view undoes them (D-next-10).
   if (replacements_ && texture->base_hash && !is_signed && binding->key.GetDepthOrArraySize() == 1 &&
-      binding->key.dimension == xenos::DataDimension::k2DOrStacked &&
-      GetHostFormat(binding->key).swizzle == REXGPU_SWIZZLE_RGBA) {
-    if (ITextureView* replacement = replacements_->Find(*texture->base_hash)) return replacement;
+      binding->key.dimension == xenos::DataDimension::k2DOrStacked) {
+    static const bool dump = GetSettings().texture_dump.Get();
+    if (dump && dumped_.size() < 100000 && dumped_.insert(*texture->base_hash).second) {
+      const TextureKey& key = binding->key;
+      DumpTexture({key.format, key.GetWidth(), key.GetHeight(), key.GetDepthOrArraySize(), bool(key.tiled),
+                   key.endianness, key.dimension},
+                  texture->GetGuestLayout(), internal::PhysicalPointer(key.base_page << 12), *texture->base_hash,
+                  binding->host_swizzle);
+    }
+    const uint32_t format_swizzle = GetHostFormat(binding->key).swizzle;
+    const uint32_t channels = format_swizzle == REXGPU_SWIZZLE_RRRR ? 1 : format_swizzle == REXGPU_SWIZZLE_RGGG ? 2 : 4;
+    if (ITextureView* image = replacements_->Find(*texture->base_hash, binding->host_swizzle, channels)) {
+      image_mips = image->GetTexture()->GetDesc().MipLevels > 1;
+      return image;
+    }
   }
   // A signed binding reads the same bits as signed normalized values, as the SDK's Vulkan backend does (D85). The
   // unsigned view there turned negative values into large positive ones: Kameo's smoke distortion map (8_8, signed)
@@ -514,7 +531,7 @@ void GuestTextures::BeginFrame(uint64_t frame, uint64_t completed_frame) {
   BeginSubmission(frame);
   TextureCache::BeginFrame();
   ++generation_;  // the textures are marked used again in the new submission (D83)
-  if (replacements_) replacements_->BeginFrame();  // D176: the images decoded since, made textures
+  if (replacements_) replacements_->BeginFrame();  // the images read since, and the game's choices
 }
 
 uint32_t GuestTextures::GetHostFormatSwizzle(TextureKey key) const { return GetHostFormat(key).swizzle; }
@@ -681,22 +698,14 @@ bool GuestTextures::LoadHostTextureDataFromResidentMemory(Texture& texture, bool
   if (load_base) {
     base_hash = hash(key.base_page, host_texture.GetGuestBaseSize());
     load_base = host_texture.base_hash != base_hash;
-    // D176: each texture's hash once, the name of an image that replaces it (native_x_renderer_texture_log), and its
-    // base level as a DDS file (native_x_renderer_texture_dump).
+    // D176: each texture's hash once, the name of an image that replaces it (native_x_renderer_texture_log).
     static const bool log = GetSettings().texture_log.Get();
-    static const bool dump = GetSettings().texture_dump.Get();
-    if ((log || dump) && load_base) {
+    if (log && load_base) {
       static std::mutex log_mutex;
       static std::unordered_set<uint64_t> logged;
       std::lock_guard lock(log_mutex);
       const bool first = logged.size() < 100000 && logged.insert(base_hash).second;
-      if (first && dump) {
-        DumpTexture({key.format, key.GetWidth(), key.GetHeight(), key.GetDepthOrArraySize(), bool(key.tiled),
-                     key.endianness, key.dimension},
-                    host_texture.GetGuestLayout(),
-                    internal::PhysicalPointer(key.base_page << 12), base_hash);
-      }
-      if (first && log) {
+      if (first) {
         const rg::FormatInfo* info = rg::FormatInfo::Get(key.format);
         REXLOG_INFO("[native_x_renderer] texture {:016X}: {} {}x{}{}, {} levels{}", base_hash, info ? info->name : "?",
                     key.GetWidth(), key.GetHeight(),
