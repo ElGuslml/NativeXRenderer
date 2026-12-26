@@ -2885,6 +2885,11 @@ void DetachTitle() {
   if (g_device) {
     g_device->queue().SetThreaded(false);
     g_device->queue().SetDelay(0);
+#ifndef _WIN32
+    // D-next-11: the device stays until the process ends (D196), but its swap chain cannot: by then SDL has closed its connection
+    // to the display, which the driver uses to destroy a Wayland or X11 swap chain (a crash at exit).
+    g_device->ReleaseSwapChain();
+#endif
   }
   g_graphics = nullptr;
   // The guest memory's mirror, the primitive processor and the resolved textures' watch each hold a write listener of

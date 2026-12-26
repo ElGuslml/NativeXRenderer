@@ -54,6 +54,8 @@ class Device {
   // The record stage's queue over the context (record_queue.h): the library's context calls go through it.
   RecordQueue& queue() const { return *queue_; }
   Diligent::ISwapChain* swap_chain() const { return swap_chain_; }
+  // Lets go of the window, which is about to close; nothing is presented after it.
+  void ReleaseSwapChain() { swap_chain_.Release(); }
 
   // Follows the window's client size. Returns false while the window has no area (minimized): skip
   // the frame then.

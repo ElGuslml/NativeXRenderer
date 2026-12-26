@@ -7275,3 +7275,47 @@ source project. The vendored third-party code keeps its licenses; versions publi
 
 **Alternatives:** MPL 2.0 (closed games could use it, publishing only their changes to its files); Apache 2.0 with a
 `NOTICE` (credit only).
+
+## D-next-9 — Linux: the SDK's SDL window, on X11 or Wayland (2026-12-25, Parker Rowe; BaGutti)
+
+**Context:** Vulkan through DiligentCore kept Linux possible, and the SDK has run there since 0.13. What stopped the
+library was a handful of Windows calls: guest memory, thread names and ids, the Vulkan loader, the window's size.
+
+**Decision:** those calls are behind small helpers with a Windows and a POSIX side; Windows keeps the calls it made. The
+swap chain takes the display connection and the surface from the driver's `rex::NativeWindow`. A Wayland surface has no
+size of its own, so the swap chain is given the window's (0x0 fails there).
+
+**Results:** GH Warriors of Rock on a Radeon RX 9070 XT (RADV, Mesa 26.3.3), Hyprland (Wayland), 1920x1080 at 165 Hz: a
+session of 654,000 frames and ten songs, 165.0 FPS on average in songs, 1 % low 144.9. X11 only through Xwayland, to
+the menus. Not tried: NVIDIA, Intel, another desktop, HDR; Windows with these changes.
+
+**Revisit:** if a game needs DLSS or FSR 3.1 on Linux.
+
+## D-next-10 — The first swap chain at the fullscreen size (2026-12-25, BaGutti)
+
+**Symptom:** on Hyprland a fullscreen game at 1920x1080 was drawn at 1280x720 and enlarged.
+
+**Cause:** the render scale from the output (D37) is chosen once, from the first swap chain. A Wayland compositor gives a
+window its fullscreen size only after its first frame is shown; until then Hyprland places it as a tile (942x1008).
+Waiting for the size before the first frame (`SDL_SyncWindow`, then a loop of 500 ms) did not work, since nothing had
+been shown.
+
+**Decision:** the SDK marks a window opened fullscreen (the SDL property `rex.window.opened_fullscreen`), and
+`Device::Create` takes its display mode's size for it. Later sizes are the window's, as before. Without the property
+(an older SDK) nothing changes.
+
+**Results:** 1920x1080 in 3 starts of 3 (942x1008 before); a windowed start keeps the window's size.
+
+**Revisit:** if the render scale follows the output while the game runs.
+
+## D-next-11 — The swap chain released with the title on Linux (2026-12-25, BaGutti)
+
+**Symptom:** a crash as the game closed, inside the Vulkan driver.
+
+**Cause:** the device stays until the process ends (D196). By then SDL has closed its connection to the display, which
+the driver uses to destroy a Wayland or X11 swap chain.
+
+**Decision:** outside Windows `DetachTitle` releases the swap chain, after the record thread has been drained; nothing is
+presented after it.
+
+**Results:** exit code 0 in every start since, on Wayland and on X11.

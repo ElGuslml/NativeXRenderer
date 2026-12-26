@@ -263,6 +263,7 @@ class NativeDriver final : public gpu::XenosGraphicsDriverBase, public rex::ui::
   std::string_view GetName() const override { return "native"; }
 
   rex::Result<void> SetSurface(const rex::NativeWindow& window) override {
+#ifdef _WIN32
     window_ = window.type == rex::NativeWindow::Type::kWin32 ? window.window : nullptr;
     if (!window_) {
       return rex::Err(rex::ErrorCategory::kPlatform, "NativeXRenderer draws into a Windows window only");
@@ -270,6 +271,16 @@ class NativeDriver final : public gpu::XenosGraphicsDriverBase, public rex::ui::
     // The base class's vsync worker asks this window for its monitor (gpu.vblank_follows_display); its own
     // SetSurface is not called, as it would create the SDK's presenter.
     window_handle_ = window_;
+#else
+    // Linux: an X11 or Wayland window (the SDK's SDL window). The device reads the whole description (its display
+    // connection, and the SDL window for its size), so the renderer is given a pointer to this copy, which lives as
+    // long as the driver. The base class's vsync worker knows Windows' monitors only: no handle for it.
+    if (window.type != rex::NativeWindow::Type::kX11 && window.type != rex::NativeWindow::Type::kWayland) {
+      return rex::Err(rex::ErrorCategory::kPlatform, "NativeXRenderer draws into an X11 or Wayland window only");
+    }
+    native_window_ = window;
+    window_ = &native_window_;
+#endif
     return rex::Ok();
   }
 
@@ -338,7 +349,10 @@ class NativeDriver final : public gpu::XenosGraphicsDriverBase, public rex::ui::
                                                     *guest_interrupts_);
   }
 
-  void* window_ = nullptr;
+  void* window_ = nullptr;  // Windows: the HWND; Linux: &native_window_
+#ifndef _WIN32
+  rex::NativeWindow native_window_;
+#endif
   rex::ScopeGuard listener_;
 };
 

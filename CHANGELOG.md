@@ -33,6 +33,16 @@ that line.
   open source under GPL 3.0 and keep the credit in [`ADDITIONAL-TERMS.md`](ADDITIONAL-TERMS.md). Earlier versions
   stay MIT.
 
+### Added
+
+- **Linux** (D-next-9), with the SDK's SDL window on X11 or Wayland. Nothing changes for a game on Windows. DLSS and FSR
+  3.1 are not built there. The first three changes are Parker Rowe's.
+
+### Fixed
+
+- On Linux: a fullscreen game drew at the size its window had before its first frame (D-next-10), and could crash as it
+  closed (D-next-11).
+
 ## 0.12.1 (2026-12-08)
 
 A patch release of the 0.12 line: nothing changes on the game's side. It builds with ElGuslml/rexglue-sdk's `main` from

@@ -10,13 +10,59 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <string>
 
+#ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <pthread.h>
+#include <sys/mman.h>
+#include <sys/resource.h>
+#include <sys/uio.h>
+#include <unistd.h>
+#endif
 
 #include <xxhash.h>
+
+namespace native_x_renderer {
+namespace {
+// The few system calls this file makes, for Windows and for POSIX (Linux).
+#ifdef _WIN32
+void* ReserveAddressSpace(size_t size) { return VirtualAlloc(nullptr, size, MEM_RESERVE, PAGE_NOACCESS); }
+bool CommitAddressSpace(void* p, size_t size) { return VirtualAlloc(p, size, MEM_COMMIT, PAGE_READWRITE) != nullptr; }
+void ReleaseAddressSpace(void* p, size_t) { VirtualFree(p, 0, MEM_RELEASE); }
+void NameThisThread(const std::string& name) {
+  SetThreadDescription(GetCurrentThread(), std::wstring(name.begin(), name.end()).c_str());
+}
+void LowerThisThreadPriority() { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); }
+// Reads this process's memory without raising an exception on a page without access: false instead.
+bool ReadOwnMemory(const void* from, void* to, size_t size) {
+  SIZE_T read = 0;
+  return ReadProcessMemory(GetCurrentProcess(), from, to, size, &read) != 0;
+}
+#else
+void* ReserveAddressSpace(size_t size) {
+  void* p = mmap(nullptr, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+  return p == MAP_FAILED ? nullptr : p;
+}
+bool CommitAddressSpace(void* p, size_t size) { return mprotect(p, size, PROT_READ | PROT_WRITE) == 0; }
+void ReleaseAddressSpace(void* p, size_t size) { munmap(p, size); }
+void NameThisThread(const std::string& name) {
+  pthread_setname_np(pthread_self(), name.substr(0, 15).c_str());  // Linux: at most 15 characters
+}
+void LowerThisThreadPriority() { setpriority(PRIO_PROCESS, static_cast<id_t>(gettid()), 5); }
+// process_vm_readv on our own process: EFAULT on a page without access, never a SIGSEGV.
+bool ReadOwnMemory(const void* from, void* to, size_t size) {
+  iovec local{to, size};
+  iovec remote{const_cast<void*>(from), size};
+  return process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(size);
+}
+#endif
+}  // namespace
+}  // namespace native_x_renderer
 
 
 namespace native_x_renderer {
@@ -40,7 +86,7 @@ constexpr uint32_t kCheckChunk = 8;
 CheckWorkers::CheckWorkers(uint32_t count) {
   for (uint32_t i = 0; i < count; ++i) {
     threads_.emplace_back([this, i] {
-      SetThreadDescription(GetCurrentThread(), (L"NativeXRenderer memory checks " + std::to_wstring(i)).c_str());
+      NameThisThread("NativeXRenderer memory checks " + std::to_string(i));
       Work();
     });
   }
@@ -106,7 +152,7 @@ GuestMemory::~GuestMemory() {
   if (invalidation_watch_) UnregisterGlobalWatch(invalidation_watch_);
   stop_mapping_ = true;
   if (map_thread_.joinable()) map_thread_.join();
-  if (copy_) VirtualFree(copy_, 0, MEM_RELEASE);
+  if (copy_) ReleaseAddressSpace(copy_, kBufferSize);
 }
 
 bool GuestMemory::Initialize() {
@@ -131,7 +177,7 @@ bool GuestMemory::Initialize() {
   invalidation_watch_ = RegisterGlobalWatch(CountInvalidation, this);
   if (GetSettings().map_guest_memory.Get()) MapAhead();
   // D110: address space only; the blocks the unwatched pages fall in are committed as they are first copied.
-  copy_ = static_cast<uint8_t*>(VirtualAlloc(nullptr, kBufferSize, MEM_RESERVE, PAGE_NOACCESS));
+  copy_ = static_cast<uint8_t*>(ReserveAddressSpace(kBufferSize));
   if (!copy_) {
     REXLOG_WARN("[native_x_renderer] could not reserve {} MB for the unwatched pages' copy: they are compared by hash",
                 kBufferSize >> 20);
@@ -156,17 +202,15 @@ void GuestMemory::MapAhead() {
   // a 64 KB block that fails is read page by page. Below normal priority, about 130 ms for 512 MB.
   const uint8_t* base = internal::PhysicalPointer(0);
   map_thread_ = std::thread([this, base] {
-    SetThreadDescription(GetCurrentThread(), L"NativeXRenderer guest memory mapping");
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    NameThisThread("NativeXRenderer guest memory mapping");
+    LowerThisThreadPriority();
     const auto start = std::chrono::steady_clock::now();
     std::vector<uint8_t> block(0x10000);
-    const HANDLE process = GetCurrentProcess();
     uint32_t unreadable = 0;
     for (uint32_t offset = 0; offset < kBufferSize && !stop_mapping_; offset += uint32_t(block.size())) {
-      SIZE_T read = 0;
-      if (ReadProcessMemory(process, base + offset, block.data(), block.size(), &read)) continue;
+      if (ReadOwnMemory(base + offset, block.data(), block.size())) continue;
       for (uint32_t page = 0; page < block.size(); page += 4096) {
-        if (!ReadProcessMemory(process, base + offset + page, block.data(), 1, &read)) ++unreadable;
+        if (!ReadOwnMemory(base + offset + page, block.data(), 1)) ++unreadable;
       }
     }
     REXLOG_INFO("[native_x_renderer] guest memory mapped ahead in {:.0f} ms ({} pages without access) (D108)",
@@ -316,10 +360,10 @@ bool GuestMemory::UnwatchedUnchanged(uint32_t page) const {
 bool GuestMemory::CommitCopy(uint32_t page) {
   const uint32_t block = (page << GetPageSizeLog2()) / kCopyCommitSize;
   if (copy_committed_[block]) return true;
-  if (!VirtualAlloc(copy_ + size_t(block) * kCopyCommitSize, kCopyCommitSize, MEM_COMMIT, PAGE_READWRITE)) {
+  if (!CommitAddressSpace(copy_ + size_t(block) * kCopyCommitSize, kCopyCommitSize)) {
     REXLOG_WARN("[native_x_renderer] could not commit memory for the unwatched pages' copy: they are compared by hash "
                 "from now on");
-    VirtualFree(copy_, 0, MEM_RELEASE);
+    ReleaseAddressSpace(copy_, kBufferSize);
     copy_ = nullptr;
     copy_committed_bytes_ = 0;
     compare_unwatched_ = false;

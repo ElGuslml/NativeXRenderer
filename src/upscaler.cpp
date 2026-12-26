@@ -17,10 +17,10 @@
 #include "glsl.h"
 #include "motion.h"
 
-#if NATIVE_X_RENDERER_DLSS
+// The interfaces always (only their declarations): Upscaler keeps RefCntAutoPtr members of them, whose destructors need
+// the complete types even in a build without DLSS (no Windows SDK 10.0.26100, or Linux).
 #include "SuperResolution.h"
 #include "SuperResolutionFactory.h"
-#endif
 
 namespace native_x_renderer {
 

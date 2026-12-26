@@ -29,6 +29,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <unistd.h>
 #endif
 
 
@@ -39,7 +41,8 @@ uint32_t CurrentThreadId() {
 #ifdef _WIN32
   return GetCurrentThreadId();
 #else
-  return 0;
+  // The kernel's thread id: never 0, unique among the live threads (the render thread is told apart by it).
+  return static_cast<uint32_t>(gettid());
 #endif
 }
 
