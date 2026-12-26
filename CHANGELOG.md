@@ -42,6 +42,9 @@ that line.
   its texture, and the images stay within `texture_memory_mb`. `texture_reload` reads again what changes while the
   game runs.
 - Images for textures of every flat format, normal maps and one or two channel ones too.
+- `Profile::fill_screen_edge` (D-next-11), off unless the game asks: at a render scale above 1, the picture's first row and
+  column, which a full-screen background does not reach, no longer show the 3D scene behind a menu. The setting
+  `native_x_renderer.fill_screen_edge` turns it off.
 
 ### Fixed
 

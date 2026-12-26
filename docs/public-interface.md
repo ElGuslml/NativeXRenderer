@@ -61,7 +61,7 @@ alias of its new name. Each setting's full description is in [`src/settings.h`](
 `read_back_locks`, `queries_per_use`, `query_wait_ms`, `query_submit`, `unscaled_screen_fractions`,
 `float_7e3_full_alpha`, `texel_offset_constants`, `wait_offscreen_pipelines`, `skip_steady_passes`,
 `present_with_swaps`, `upscale_late`, `thread`, `precise_gate`, `record_thread`, `display_queue_drain`,
-`resolved_memory_mb`.
+`resolved_memory_mb`, `fill_screen_edge`.
 
 **Tool modes: public.** A launcher runs them instead of the game:
 

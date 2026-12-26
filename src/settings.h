@@ -328,6 +328,11 @@ class Settings final : public rex::SettingOwner {
                     "are drawn at the game's resolution, as on the console, so that its bloom and blurs show no "
                     "lattice; false: at the render scale, as everything else");
   // renderer.cpp
+  REX_SETTING(bool, fill_screen_edge, true,
+              "For a game whose profile asks for it (read at startup, D-next-11): above the game's resolution, the "
+                    "picture's first row and column, which its full-screen backgrounds do not reach, show the next one's "
+                    "colors; false: what was drawn there before, such as the 3D scene behind a menu");
+  // renderer.cpp
   REX_SETTING(bool, float_7e3_full_alpha, true,
               "For a game whose profile asks for it (read at startup, D137): a resolve of a 2_10_10_10_FLOAT "
                     "render target keeps its alpha at the host's precision, clamped to 0-1; false: rounded to the "

@@ -212,6 +212,11 @@ struct Profile {
   // resolves into them from a larger target average the texels each one covers (D127; the cvar
   // native_x_renderer_unscaled_screen_fractions turns it off).
   bool unscaled_screen_fractions = false;
+  // The game draws its full-screen backgrounds from pixel 0, without Direct3D 9's half pixel: above the guest's
+  // resolution they do not reach the picture's first row and column, where the 3D scene behind a menu shows. With this,
+  // Present shows the first row and column drawn in their place (D-next-11; the setting
+  // native_x_renderer.fill_screen_edge turns it off).
+  bool fill_screen_edge = false;
   // DLSS, DLAA and FSR 3.1 (D161): after the upscale point, a draw of the output's size with a perspective matrix that
   // tests depth against the main 3D view's depth, which was drawn jittered, gets the view's jitter, brought to its
   // target's scale, so that its depth test meets the view's surfaces as the view drew them in every frame. GH Warriors
