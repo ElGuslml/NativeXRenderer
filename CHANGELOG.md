@@ -40,7 +40,8 @@ that line.
 
 ### Fixed
 
-- On Linux: a fullscreen game drew at the size its window had before its first frame (D-next-10).
+- On Linux: a fullscreen game drew at the size its window had before its first frame (D-next-10), and could crash as it
+  closed (D-next-11).
 
 ## 0.12.1 (2026-12-08)
 

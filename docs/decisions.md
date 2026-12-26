@@ -7307,3 +7307,15 @@ been shown.
 **Results:** 1920x1080 in 3 starts of 3 (942x1008 before); a windowed start keeps the window's size.
 
 **Revisit:** if the render scale follows the output while the game runs.
+
+## D-next-11 — The swap chain released with the title on Linux (2026-12-25, BaGutti)
+
+**Symptom:** a crash as the game closed, inside the Vulkan driver.
+
+**Cause:** the device stays until the process ends (D196). By then SDL has closed its connection to the display, which
+the driver uses to destroy a Wayland or X11 swap chain.
+
+**Decision:** outside Windows `DetachTitle` releases the swap chain, after the record thread has been drained; nothing is
+presented after it.
+
+**Results:** exit code 0 in every start since, on Wayland and on X11.
