@@ -7343,3 +7343,36 @@ it); BC1 to BC3 encoding of PNGs when loading (slow, and worse than what a tool 
 - Not for signed readings, cubes and 3D textures, nor on the Xenos path.
 - An image's memory is counted from the file's header; the packs' folders are read once unless `texture_reload` is on.
 - A device without BC formats draws the game's own for the compressed files, with a warning.
+
+## D-next-11 — The picture's first row and column, which a full-screen background does not reach (2026-12-23, Gustavo)
+
+**Context:** GH Warriors of Rock's issue #41: with the render scale above 1, the 3D scene showed behind a black menu in the picture's first
+row and first column, and nowhere else. Direct3D 9 has its pixel centers at whole coordinates and the host half a pixel after
+them, so everything is drawn half a guest pixel to the right and down (`PA_SU_VTX_CNTL`; the SDK's `GetHostViewport`). That half
+pixel is 0.75 of a host pixel at a scale of 1.5: a rectangle from the guest's pixel 0 passes the center of the host's first pixel, which
+keeps what was there. At a scale of 1 the edge is on the center, and the pixel is drawn. The same happens on the Xenos path, whose resolves
+fill the gap (the SDK's `gpu.xenos.resolve_resolution_scale_fill_half_pixel_offset`).
+
+**Decision:** `Profile::fill_screen_edge` (false): Present shows the first drawn column and row in place of the ones before them.
+- `RenderScale::UndrawnColumns` and `UndrawnRows` count them: the host's pixel centers before half the scale. None at 1, one up to
+  3, two up to 5.
+- `Blitter::Options::undrawn_columns` and `undrawn_rows`: the last blit, or the gamma ramp's before it, reads no texel before them. No pass
+  and no draw more, and nothing at a scale of 1.
+- `native_x_renderer.fill_screen_edge` (true) turns it off, for an A/B.
+
+**Alternatives:** filling at each resolve, as the SDK does (a pass for every resolve of a scaled target, for a gap only the
+last picture shows); moving the draws half a pixel (every texture copied one to one would be read between two texels); wider
+full-screen rectangles in the game's hooks (each game's own list of them).
+
+**Results** (GH Warriors of Rock, the black Difficulty menu after a failed song; lit pixels in row 0 and column 0):
+
+| Output | Scale | Before | With it |
+|---|---|---|---|
+| 1920x1080 | 1.5 | 1684 and 927 | 0 and 0 |
+| 3840x2160 | 3 | 2924 and 1471 | 0 and 0 |
+| 3440x1440 | 2.69 x 2 | 1735 and 0 | 1 and 0 |
+
+At 3440x1440 the menu starts inside the picture, where the game's own black bars end: the pixel left in row 0 is that seam's, a line
+down the whole picture, which is the game's to cover (its `src/widescreen.cpp` does since the same day; 0 and 0 with it). Not looked at: the other games, which keep their edge until their profile asks.
+
+**Revisit if:** a game shows a line at the edge of a picture inside the frame (a split screen, a mirror).

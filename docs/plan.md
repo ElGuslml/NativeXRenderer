@@ -817,6 +817,8 @@ Work left for after the planned phases.
 - [x] Packs of images for the game's textures (D-next-10, 2026-12-23): `SetTexturePacks`, DDS files with their mips, read when
       first drawn within `texture_memory_mb`, every flat format, the colors as drawn, `texture_reload`. Tried with a pack
       of all of GH Warriors of Rock's textures. Left: cubes, 3D textures and signed readings.
+- [x] The picture's first row and column (D-next-11, 2026-12-23): `Profile::fill_screen_edge`, for a game whose full-screen
+      backgrounds leave the scene behind them there above the guest's resolution. GH Warriors of Rock. Left: the other games.
 - [x] One texture for several hashes that show the same chosen image (D183, 2026-11-24): GH Aerosmith's 14
       highways, one per guitarist, share the picture's texture.
 - [x] Ambient occlusion of our own on the main 3D view (D178, 2026-11-18): XeGTAO ported to GLSL compute, at the

@@ -127,6 +127,10 @@ Its offset, and the order of the dirty masks, change between XDK versions: read 
 - [ ] Engine-specific behavior goes into game-side callbacks, never into `native_x_renderer/`. If a callback the
       game needs does not exist yet, add it to the core in a general form.
 - [ ] Parity checklist: every pass of a frame, menus, HUD, videos, every level reachable.
+- [ ] The picture's edge at a render scale above 1 (D-next-11): in a black menu over the 3D scene, look at the first row and the
+      first column. A line of the scene there means the game draws its full-screen backgrounds from pixel 0, without Direct3D 9's
+      half pixel: set `Profile::fill_screen_edge`. A game that draws bars at the sides of a wide output covers its own seam there
+      (GH Warriors of Rock's `src/widescreen.cpp`).
 - [ ] Post-processing at a high render scale (D127): at 1440p or above, look closely at the bloom's glow around bright
       lights and at blurred backgrounds (depth of field, pause menus). A grid of dots or the glow doubled into offset
       copies means the game blurs reduced copies of the screen with offsets it computed for their guest size, and the

@@ -39,6 +39,7 @@ layout(set = 0, binding = 1) uniform BlitConstants {
   ivec4 gamma;           // x: the gamma ramp to apply, 0: the 256-entry table, 1: piecewise linear
   ivec4 depth;           // x: kDepthStencilPacked, 1 for float24 (20e4) depth, 0 for unorm24
   vec4 fill;             // kFillColor: the color; kFillDepthStencil: x the depth
+  ivec4 first_drawn;     // xy: the source's first drawn texel (kColorScaled, kColorGamma; D-next-11)
 };
 // A 2_10_10_10_FLOAT render target's value as the guest's format holds it: RGB in the 7e3 range, alpha in 0
 // to 1, at 2 bits (scale.y 1) or at the host's precision (scale.y 2, D137).
@@ -101,7 +102,8 @@ layout(location = 0) in vec2 v_uv;
 layout(location = 0) out vec4 color;
 void main() {
   vec2 size = vec2(textureSize(source, 0));
-  vec2 uv = (vec2(source_origin.xy) + v_uv * vec2(source_origin.zw)) / size;
+  // Not before the first drawn texel's center (texel 0's unless told otherwise: what clamping gives there anyway).
+  vec2 uv = max(vec2(source_origin.xy) + v_uv * vec2(source_origin.zw), vec2(first_drawn.xy) + 0.5) / size;
   vec4 c = textureLod(source, uv, 0.0);
   if (options.x != 0) c = c.bgra;
   c = GuestRange(c);
@@ -253,7 +255,7 @@ float ApplyRamp(float value, int channel) {
   return clamp(result * 1.52737048e-05, 0.0, 1.0);
 }
 void main() {
-  vec4 c = texelFetch(source, ivec2(gl_FragCoord.xy) - target_origin.xy + source_origin.xy, 0);
+  vec4 c = texelFetch(source, max(ivec2(gl_FragCoord.xy) - target_origin.xy + source_origin.xy, first_drawn.xy), 0);
   vec4 swizzled;
   for (int i = 0; i < 4; ++i) {
     int component = (options.w >> (3 * i)) & 7;
@@ -275,6 +277,7 @@ struct Constants {
   int32_t gamma[4];
   int32_t depth[4];
   float fill[4];
+  int32_t first_drawn[4];
 };
 
 RefCntAutoPtr<IShader> CreateShader(IRenderDevice* device, SHADER_TYPE type, const std::vector<uint32_t>& spirv,
@@ -430,6 +433,8 @@ void Blitter::Copy(IDeviceContext* context, ITextureView* source, Source kind, c
     c.gamma[0] = options.gamma_pwl ? 1 : 0;
     c.gamma[1] = options.gamma_half ? 1 : 0;
     c.depth[0] = options.depth_float24 ? 1 : 0;
+    c.first_drawn[0] = int32_t(options.undrawn_columns);
+    c.first_drawn[1] = int32_t(options.undrawn_rows);
     std::memcpy(data, &c, sizeof(c));
     context->UnmapBuffer(constants_, MAP_WRITE);
   }

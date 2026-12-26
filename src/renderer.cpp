@@ -242,6 +242,9 @@ bool g_shadow_scaled = false;
 // D127: the profile's reduced copies of the screen at scale 1 (Profile::unscaled_screen_fractions), with a render
 // scale above 1.
 bool g_unscaled_fractions = false;
+// D-next-11: Present shows the picture's first drawn row and column in place of those the game's full-screen draws do
+// not reach (Profile::fill_screen_edge), with a render scale above 1.
+bool g_fill_screen_edge = false;
 // D175: a render scale below 1 (native_x_renderer_resolution_scale): only the targets of the game's output size are drawn
 // at it; every smaller one (shadow maps, the screen effects' copies, reflections, luminance) at least at the game's
 // own size, kNative's scale 1, and the shadow maps at least at 1.
@@ -2206,17 +2209,20 @@ void ExecuteEndViewGeometry() {
 // Composes the frame into `back_buffer` (the swap chain's, or a frame image of its size, D86).
 bool EnsureFrameImage(FrameImage& image);
 
-// The guest's picture `srv` (`width` x `height`, of guest texture format `format`, read with `swizzle`) into `target`
-// (the window's size): through the guest's gamma ramp at the picture's size (D36), then scaled into the window,
-// letterboxed to its aspect ratio; the area it covers into g_present_area. Black alone without a picture.
-void ComposePicture(ITextureView* srv, uint32_t width, uint32_t height, uint32_t format, uint32_t swizzle,
-                    ITextureView* target) {
+// The guest's picture `srv` (`width` x `height`, at `picture_scale`, of guest texture format `format`, read with
+// `swizzle`) into `target` (the window's size): through the guest's gamma ramp at the picture's size (D36), then scaled
+// into the window, letterboxed to its aspect ratio; the area it covers into g_present_area. Black alone without a
+// picture.
+void ComposePicture(ITextureView* srv, uint32_t width, uint32_t height, const RenderScale& picture_scale,
+                    uint32_t format, uint32_t swizzle, ITextureView* target) {
   auto* context = g_device->context();
+  const uint32_t undrawn_columns = g_fill_screen_edge ? picture_scale.UndrawnColumns() : 0;
+  const uint32_t undrawn_rows = g_fill_screen_edge ? picture_scale.UndrawnRows() : 0;
   // D163: of the window's size with nothing to scale or sharpen it, the ramp straight into the target.
   const auto& window = g_device->swap_chain()->GetDesc();
   if (srv && width == window.Width && height == window.Height && !g_scaling.active() &&
       GetSettings().present_one_pass.Get() &&
-      g_gamma.ApplyInto(context, g_blit, srv, width, height, format, swizzle, target)) {
+      g_gamma.ApplyInto(context, g_blit, srv, width, height, format, swizzle, undrawn_columns, undrawn_rows, target)) {
     g_present_area[0] = g_present_area[1] = 0;
     g_present_area[2] = int32_t(width);
     g_present_area[3] = int32_t(height);
@@ -2227,10 +2233,13 @@ void ComposePicture(ITextureView* srv, uint32_t width, uint32_t height, uint32_t
   bool gamma_applied = false;
   if (srv) {
     options.swizzle = swizzle;
+    options.undrawn_columns = undrawn_columns;
+    options.undrawn_rows = undrawn_rows;
     source = srv;
-    if (ITextureView* gamma = g_gamma.Apply(context, g_blit, srv, width, height, format, options.swizzle)) {
+    if (ITextureView* gamma = g_gamma.Apply(context, g_blit, srv, width, height, format, options.swizzle,
+                                            undrawn_columns, undrawn_rows)) {
       source = gamma;
-      options.swizzle = Blitter::Options{}.swizzle;
+      options = Blitter::Options{};
       gamma_applied = true;
     }
   }
@@ -2269,13 +2278,13 @@ void PresentFrontBuffer(const Command& c, ITextureView* back_buffer) {
   g_present_area[3] = int32_t(desc.Height);
   // The front buffer is read through its fetch constant, swizzle included: a resolve with the red/blue swap
   // (RB_COPY_DEST_INFO) writes BGRA, and the front buffer's swizzle swaps it back.
-  ComposePicture(front ? front->srv : nullptr, front ? front->width : 0, front ? front->height : 0, fetch1 & 0x3F,
-                 (c.fetch[3] >> 1) & 0xFFF, back_buffer);
+  ComposePicture(front ? front->srv : nullptr, front ? front->width : 0, front ? front->height : 0,
+                 front ? front->scale : g_scale, fetch1 & 0x3F, (c.fetch[3] >> 1) & 0xFFF, back_buffer);
   // Frame generation (D123): the scene before the HUD, composed the same way.
   if (g_frame_generation && g_hudless_this_frame && front && g_hudless_copy && EnsureFrameImage(g_hudless_image)) {
     const TextureDesc& hudless = g_hudless_copy->GetDesc();
     ComposePicture(g_hudless_copy->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE), hudless.Width, hudless.Height,
-                   fetch1 & 0x3F, (c.fetch[3] >> 1) & 0xFFF, g_hudless_image.rtv);
+                   g_scale, fetch1 & 0x3F, (c.fetch[3] >> 1) & 0xFFF, g_hudless_image.rtv);
   } else {
     g_hudless_this_frame = false;
   }
@@ -2540,7 +2549,7 @@ void ExecutePresent(const Command& c) {
     if (g_draw) g_draw->TargetsChanged();
     g_device->ExpectPresent();
     Record([srv = front ? front->srv : nullptr, width = front ? front->width : 0u,
-            height = front ? front->height : 0u, format = fetch1 & 0x3F,
+            height = front ? front->height : 0u, scale = front ? front->scale : g_scale, format = fetch1 & 0x3F,
             swizzle = (c.fetch[3] >> 1) & 0xFFF](IDeviceContext*) {
       // D172: not shown when the display's queue is a frame deeper than it needs; before the back buffer is asked for.
       if (g_display_drain_on.load(std::memory_order_relaxed) && g_display_drain.Skip()) {
@@ -2552,7 +2561,7 @@ void ExecutePresent(const Command& c) {
       g_present_area[0] = g_present_area[1] = 0;
       g_present_area[2] = int32_t(desc.Width);
       g_present_area[3] = int32_t(desc.Height);
-      ComposePicture(srv, width, height, format, swizzle, target);
+      ComposePicture(srv, width, height, scale, format, swizzle, target);
       g_overlay.Present(g_device->context(), target, desc.Width, desc.Height);
       FinishPresent(true);
     });
@@ -3018,6 +3027,14 @@ bool Initialize(const Profile& profile, GpuHooks* graphics, void* native_window,
                 "scale 1",
                 profile.output_width, profile.output_height, profile.output_width / 2, profile.output_height / 2,
                 profile.output_width / 4, profile.output_height / 4);
+  }
+  // The picture's first row and column (D-next-11), when the profile asks for it and the render scale is above 1.
+  g_fill_screen_edge = profile.fill_screen_edge && GetSettings().fill_screen_edge.Get() &&
+                       (g_scale.UndrawnColumns() || g_scale.UndrawnRows());
+  if (g_fill_screen_edge) {
+    REXLOG_INFO("[native_x_renderer] the picture's edge (D-next-11): the first {} columns and {} rows, which the game's "
+                "full-screen backgrounds do not reach at this scale, show the next one's",
+                g_scale.UndrawnColumns(), g_scale.UndrawnRows());
   }
   // Occlusion queries measured here and answered to the command processor (D32); without them it
   // reports its fake sample count. The SDK's occlusion_query_enable (on by default) decides, as on the Xenos

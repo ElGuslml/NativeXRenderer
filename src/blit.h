@@ -56,6 +56,9 @@ struct BlitOptions {
   // samples wide) have their 40-sample halves swapped from a color surface's: each source pixel is taken from the
   // other half of its tile (D113).
   float tile_scale_x = 1.0f;
+  // kColorScaled, kColorGamma: the source's first columns and rows that the game left undrawn; each shows the first
+  // drawn one instead (D-next-11).
+  uint32_t undrawn_columns = 0, undrawn_rows = 0;
 };
 
 class Blitter {
