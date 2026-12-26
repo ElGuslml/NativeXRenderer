@@ -7275,3 +7275,18 @@ source project. The vendored third-party code keeps its licenses; versions publi
 
 **Alternatives:** MPL 2.0 (closed games could use it, publishing only their changes to its files); Apache 2.0 with a
 `NOTICE` (credit only).
+
+## D-next-9 — Linux: the SDK's SDL window, on X11 or Wayland (2026-12-25, Parker Rowe; BaGutti)
+
+**Context:** Vulkan through DiligentCore kept Linux possible, and the SDK has run there since 0.13. What stopped the
+library was a handful of Windows calls: guest memory, thread names and ids, the Vulkan loader, the window's size.
+
+**Decision:** those calls are behind small helpers with a Windows and a POSIX side; Windows keeps the calls it made. The
+swap chain takes the display connection and the surface from the driver's `rex::NativeWindow`. A Wayland surface has no
+size of its own, so the swap chain is given the window's (0x0 fails there).
+
+**Results:** GH Warriors of Rock on a Radeon RX 9070 XT (RADV, Mesa 26.3.3), Hyprland (Wayland), 1920x1080 at 165 Hz: a
+session of 654,000 frames and ten songs, 165.0 FPS on average in songs, 1 % low 144.9. X11 only through Xwayland, to
+the menus. Not tried: NVIDIA, Intel, another desktop, HDR; Windows with these changes.
+
+**Revisit:** if a game needs DLSS or FSR 3.1 on Linux.

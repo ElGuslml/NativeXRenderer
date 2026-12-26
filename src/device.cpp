@@ -322,6 +322,29 @@ std::array<uint32_t, 5> Device::PipelineLibraryStats() const {
   return counts;
 }
 
+namespace {
+// The window's drawable size in pixels: Windows' client rectangle, or on Linux the SDL window's size in pixels (the
+// renderer's window_ points to the driver's rex::NativeWindow there). False when it cannot be read.
+bool WindowPixelSize(void* window, uint32_t& width, uint32_t& height) {
+#ifdef _WIN32
+  RECT rect{};
+  if (!GetClientRect(static_cast<HWND>(window), &rect)) return false;
+  width = uint32_t(rect.right - rect.left);
+  height = uint32_t(rect.bottom - rect.top);
+  return true;
+#else
+  const auto* native = static_cast<const rex::NativeWindow*>(window);
+  int w = 0, h = 0;
+  if (!native || !native->sdl || !SDL_GetWindowSizeInPixels(static_cast<SDL_Window*>(native->sdl), &w, &h)) {
+    return false;
+  }
+  width = uint32_t(std::max(w, 0));
+  height = uint32_t(std::max(h, 0));
+  return true;
+#endif
+}
+}  // namespace
+
 bool Device::Create(void* native_window, bool half_precision, uint32_t compile_threads) {
   window_ = native_window;
   // D197: NVIDIA's present method for this executable, before the Vulkan instance loads the driver.
@@ -528,6 +551,12 @@ bool Device::Create(void* native_window, bool half_precision, uint32_t compile_t
       window.WindowId = static_cast<Uint32>(reinterpret_cast<uintptr_t>(native->window));
     }
   }
+  // A Wayland surface has no size of its own: it takes the swap chain's, which has to be given (0x0 fails).
+  uint32_t width = 0, height = 0;
+  if (WindowPixelSize(native_window, width, height)) {
+    swap_chain_desc.Width = width;
+    swap_chain_desc.Height = height;
+  }
 #endif
   factory->CreateSwapChainVk(device_, context_, swap_chain_desc, window, &swap_chain_);
   if (!swap_chain_) {
@@ -573,29 +602,6 @@ std::string Device::DriverIdentity() const {
   }
   return identity;
 }
-
-namespace {
-// The window's drawable size in pixels: Windows' client rectangle, or on Linux the SDL window's size in pixels (the
-// renderer's window_ points to the driver's rex::NativeWindow there). False when it cannot be read.
-bool WindowPixelSize(void* window, uint32_t& width, uint32_t& height) {
-#ifdef _WIN32
-  RECT rect{};
-  if (!GetClientRect(static_cast<HWND>(window), &rect)) return false;
-  width = uint32_t(rect.right - rect.left);
-  height = uint32_t(rect.bottom - rect.top);
-  return true;
-#else
-  const auto* native = static_cast<const rex::NativeWindow*>(window);
-  int w = 0, h = 0;
-  if (!native || !native->sdl || !SDL_GetWindowSizeInPixels(static_cast<SDL_Window*>(native->sdl), &w, &h)) {
-    return false;
-  }
-  width = uint32_t(std::max(w, 0));
-  height = uint32_t(std::max(h, 0));
-  return true;
-#endif
-}
-}  // namespace
 
 bool Device::SizeUnchanged() const {
   uint32_t width = 0, height = 0;
