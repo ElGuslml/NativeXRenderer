@@ -89,6 +89,11 @@ if(TARGET rex-vulkan-headers AND NOT TARGET Vulkan::Headers)
 endif()
 # NativeXRenderer's changes to DiligentCore (diligent_patches/, decision D22), applied before it is added.
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/apply_diligent_patches.cmake")
+# MoltenVK is a portability implementation: DiligentCore's code for it needs the declarations of
+# VK_KHR_portability_subset, which its own Vulkan headers have and newer system headers may not.
+if(APPLE)
+  include_directories(BEFORE "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/diligent-core/ThirdParty/Vulkan-Headers/include")
+endif()
 add_subdirectory("${NATIVE_X_RENDERER_DILIGENT_DIR}" "${CMAKE_BINARY_DIR}/diligent-core" EXCLUDE_FROM_ALL)
 
 get_target_property(_diligent_options Diligent-BuildSettings INTERFACE_COMPILE_OPTIONS)
@@ -228,7 +233,7 @@ target_link_libraries(native_x_renderer PRIVATE
     Diligent-Common
     xxHash::xxhash
 )
-if(TARGET Diligent-SuperResolution-static AND DILIGENT_DLSS_SUPPORTED)
+if(TARGET Diligent-SuperResolution-static AND (DILIGENT_DLSS_SUPPORTED OR APPLE))
   target_link_libraries(native_x_renderer PRIVATE Diligent-SuperResolution-static)
   target_compile_definitions(native_x_renderer PRIVATE NATIVE_X_RENDERER_DLSS=1)
 endif()
