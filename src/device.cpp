@@ -343,6 +343,26 @@ bool WindowPixelSize(void* window, uint32_t& width, uint32_t& height) {
   return true;
 #endif
 }
+
+// D-next-10: that size as the renderer starts. On Linux a window opened fullscreen (the SDK's property) has its display's: a
+// Wayland compositor places it as any other until its first frame is shown (a 942x1008 tile on Hyprland), and the render
+// scale (D37) is chosen before that, once.
+bool FirstWindowPixelSize(void* window, uint32_t& width, uint32_t& height) {
+#ifndef _WIN32
+  const auto* native = static_cast<const rex::NativeWindow*>(window);
+  auto* sdl = native ? static_cast<SDL_Window*>(native->sdl) : nullptr;
+  if (sdl && SDL_GetBooleanProperty(SDL_GetWindowProperties(sdl), "rex.window.opened_fullscreen", false)) {
+    const SDL_DisplayMode* mode = SDL_GetWindowFullscreenMode(sdl);
+    if (!mode) mode = SDL_GetDesktopDisplayMode(SDL_GetDisplayForWindow(sdl));
+    if (mode && mode->w > 0 && mode->h > 0) {
+      width = uint32_t(float(mode->w) * mode->pixel_density + 0.5f);
+      height = uint32_t(float(mode->h) * mode->pixel_density + 0.5f);
+      return true;
+    }
+  }
+#endif
+  return WindowPixelSize(window, width, height);
+}
 }  // namespace
 
 bool Device::Create(void* native_window, bool half_precision, uint32_t compile_threads) {
@@ -553,7 +573,7 @@ bool Device::Create(void* native_window, bool half_precision, uint32_t compile_t
   }
   // A Wayland surface has no size of its own: it takes the swap chain's, which has to be given (0x0 fails).
   uint32_t width = 0, height = 0;
-  if (WindowPixelSize(native_window, width, height)) {
+  if (FirstWindowPixelSize(native_window, width, height)) {
     swap_chain_desc.Width = width;
     swap_chain_desc.Height = height;
   }

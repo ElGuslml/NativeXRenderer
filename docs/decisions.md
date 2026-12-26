@@ -7290,3 +7290,20 @@ session of 654,000 frames and ten songs, 165.0 FPS on average in songs, 1 % low 
 the menus. Not tried: NVIDIA, Intel, another desktop, HDR; Windows with these changes.
 
 **Revisit:** if a game needs DLSS or FSR 3.1 on Linux.
+
+## D-next-10 — The first swap chain at the fullscreen size (2026-12-25, BaGutti)
+
+**Symptom:** on Hyprland a fullscreen game at 1920x1080 was drawn at 1280x720 and enlarged.
+
+**Cause:** the render scale from the output (D37) is chosen once, from the first swap chain. A Wayland compositor gives a
+window its fullscreen size only after its first frame is shown; until then Hyprland places it as a tile (942x1008).
+Waiting for the size before the first frame (`SDL_SyncWindow`, then a loop of 500 ms) did not work, since nothing had
+been shown.
+
+**Decision:** the SDK marks a window opened fullscreen (the SDL property `rex.window.opened_fullscreen`), and
+`Device::Create` takes its display mode's size for it. Later sizes are the window's, as before. Without the property
+(an older SDK) nothing changes.
+
+**Results:** 1920x1080 in 3 starts of 3 (942x1008 before); a windowed start keeps the window's size.
+
+**Revisit:** if the render scale follows the output while the game runs.
