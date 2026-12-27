@@ -33,6 +33,26 @@ that line.
   open source under GPL 3.0 and keep the credit in [`ADDITIONAL-TERMS.md`](ADDITIONAL-TERMS.md). Earlier versions
   stay MIT.
 
+### Added
+
+- `SetTextureCopy` (D-next-9): a texture that is the game's own copy of another takes the folder's image named by the
+  original's hash.
+- **Packs of images for the game's textures** (D-next-10): `SetTexturePacks` takes several folders, a later one's image over
+  an earlier one's. An image may be a `.dds` file with its mips (BC1 to BC5, BC7, 8-bit RGBA); it is read when the game first draws
+  its texture, and the images stay within `texture_memory_mb`. `texture_reload` reads again what changes while the
+  game runs.
+- Images for textures of every flat format, normal maps and one or two channel ones too.
+- `Profile::fill_screen_edge` (D-next-11), off unless the game asks: at a render scale above 1, the picture's first row and
+  column, which a full-screen background does not reach, no longer show the 3D scene behind a menu. The setting
+  `native_x_renderer.fill_screen_edge` turns it off.
+
+### Fixed
+
+- An image in place of a texture that the game keeps as B, G, R, A (8_8_8_8, 1_5_5_5) had its red and blue swapped. An image
+  already made with them swapped to make up for it shows them swapped now. `texture_dump` writes the 8_8_8_8 files with their
+  colors as drawn.
+- An image larger than a texture without mips shimmered: its own mips are used.
+
 ## 0.12.1 (2026-12-08)
 
 A patch release of the 0.12 line: nothing changes on the game's side. It builds with ElGuslml/rexglue-sdk's `main` from

@@ -35,7 +35,7 @@ The functions, grouped by use:
 | Tool modes | `ToolModeRequested`, `RunToolMode` |
 | State | `Renders`, `AspectFactor` |
 | From the game's hooks | `SetGameAspectBox`, `BeginView`, `EndViewGeometry`, `ResetTemporalHistory`, `SetMainActivity` |
-| Textures | `ReplaceTexture`, `PreloadTextureImage` (and `kAutoBrightness`, `kAutoLuminance`, `kAutoLeast`) |
+| Textures | `ReplaceTexture`, `PreloadTextureImage`, `SetTextureCopy`, `SetTexturePacks` with `TexturePack` (and `kAutoBrightness`, `kAutoLuminance`, `kAutoLeast`) |
 
 ## The profile
 
@@ -53,7 +53,7 @@ alias of its new name. Each setting's full description is in [`src/settings.h`](
 `enabled`, `antialiasing`, `dlss_model`, `resolution_scale`, `scene_scale`, `scaling`, `sharpness`, `ao`,
 `ao_strength`, `ao_resolution`, `ao_denoise`, `ao_denoise_blur`, `ao_noise_moves`, `frame_generation`, `present_mode`,
 `window_present_mode`, `nvidia_present_method`, `fill_screen`, `aspect`, `texture_lod_bias`, `upscaler_lod_bias`,
-`shadow_scale`, `texture_replacements`, `pipeline_storage`.
+`shadow_scale`, `texture_replacements`, `texture_memory_mb`, `texture_reload`, `pipeline_storage`.
 
 **Game choices: public.** A game sets them in its own configuration to fit its engine:
 
@@ -61,7 +61,7 @@ alias of its new name. Each setting's full description is in [`src/settings.h`](
 `read_back_locks`, `queries_per_use`, `query_wait_ms`, `query_submit`, `unscaled_screen_fractions`,
 `float_7e3_full_alpha`, `texel_offset_constants`, `wait_offscreen_pipelines`, `skip_steady_passes`,
 `present_with_swaps`, `upscale_late`, `thread`, `precise_gate`, `record_thread`, `display_queue_drain`, `submit_before_present`,
-`resolved_memory_mb`.
+`resolved_memory_mb`, `fill_screen_edge`.
 
 **Tool modes: public.** A launcher runs them instead of the game:
 

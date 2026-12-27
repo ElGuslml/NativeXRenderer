@@ -7276,6 +7276,107 @@ source project. The vendored third-party code keeps its licenses; versions publi
 **Alternatives:** MPL 2.0 (closed games could use it, publishing only their changes to its files); Apache 2.0 with a
 `NOTICE` (credit only).
 
+## D-next-9 — A game's own copy of a texture takes the folder's image of its original (2026-12-23, Gustavo)
+
+**Context:** D176 knows a texture by its bytes. GH Warriors of Rock gives each player's highway a copy of the highway's texture
+with one byte changed, so that each has a hash of its own to replace (D177). An image in the folder named by the
+original's hash, which players know, was then never drawn in a song.
+
+**Decision:** `SetTextureCopy(copy, original)`, from any thread: the texture of hash `copy` is the game's copy of `original`.
+`TextureReplacements::Find` looks for the copy's hash first in the game's choices (D177), then in the folder's images, and only then for
+the original's in the folder's. The game's choice for the original is not taken: a game that chooses by copy has said what each shows. A
+copy of a copy is not followed.
+
+**Alternatives:** the game looking for the image in the folder and choosing it for each copy (the folder's rules written twice, the
+image decoded and kept twice); the hash of the first bytes only (every texture's name changed); the copies equal to the original
+(one picture for all the players).
+
+**Results:** GH Warriors of Rock, an image named `38E266C86DB5FC0C`, with no picture chosen in the game's gallery: before,
+not drawn in a song; now on the player's highway ("texture 566584F765B5852A: drawn with ..." in the log). Tried with one player.
+
+## D-next-10 — Packs of images for the game's textures: read at their first use, within a memory budget (2026-12-23, Gustavo)
+
+**Context:** D176's folder was made for a few images. It decoded all of them at the start, kept them for good, took only
+PNG and JPEG (later BMP and TGA), and only for textures whose host format is RGBA: normal maps (DXN) and one or two
+channel textures (k_8, k_8_8) stayed the game's. It also handed the image to a shader that still applies the
+guest's swizzle, so a texture the game keeps as B, G, R, A (8_8_8_8, 1_5_5_5) showed the image's red as blue. GH Warriors
+of Rock's texture tool (GHWoR: UE - Texture Studio) makes packs of up to every texture of the game: 9,334 different ones.
+
+**Decision:**
+- **Several folders** (`SetTexturePacks`, before the renderer starts): the game's packs in order, a later one's image over an
+  earlier one's, then D176's own folder over all of them, and D177's choices over everything. Within one folder, the first
+  by path, as before. The log says how many images each has and how many a later folder covers.
+- **DDS files** as they are, with their mips: BC1 to BC5, BC7 and 8-bit RGBA or BGRA (`src/texture_images.cpp`); of any
+  size, a multiple of 4 or not, as the console's own. Their sRGB formats are read as the plain ones: the
+  game's textures carry no such mark. An RGBA one of a single level, and every PNG, JPEG, BMP or TGA, gets its mips made.
+- **Read when first drawn:** `Find` asks for an image the first time the game draws its texture, and the game's own is drawn
+  until the worker has read it and made its texture (a frame or two). Up to 64 images are read at the start, as D176 did.
+- **A memory budget,** `texture_memory_mb`: 0 takes a quarter of the GPU's memory, from 256 MB to 4 GB (an eighth, at most 1 GB, on
+  a GPU that shares the PC's). An image over it waits; every 30 frames, the images not drawn for 300 frames are given up for
+  the waiting ones, the longest unused first. With every image in use, the ones left over stay the game's, and the log says it once.
+- **An image is what the screen shows.** The shader's swizzle stays the guest texture's (D146's variants), and the image's
+  view is made with the opposite order of channels: `Find` takes the fetch's host swizzle. That lets every flat format in, and gives an
+  alpha-only k_8 the image's alpha. BC4 and BC5 files are the exception: they hold the texture's own channels
+  (a normal map's X and Y). A gray texture (k_8, k_8_8) takes the image's red as its gray.
+- **The image's mips are used** where the game samples the texture's base level only (`kBaseMap`): its sampler stops at level
+  0.25, and an image four times larger would shimmer. Only for a texture an image replaces.
+- **`texture_reload`** (off): the worker looks at the folders twice a second and applies what changed once two looks
+  agree, so that a file is not read half written. For making images with the game open.
+- `texture_dump` writes 8_8_8_8 files with the colors as drawn, and at the texture's first draw instead of its load: a dumped
+  file, changed and put back, shows as it was dumped.
+
+**Alternatives:** changing the shader's swizzle constant for a replaced texture (the view is per texture already, the
+constant per draw, and a kept draw would need both); a DDS of the guest's own layout (the player's tools do not write
+it); BC1 to BC3 encoding of PNGs when loading (slow, and worse than what a tool does offline).
+
+**Results** (GH Warriors of Rock, 1280x720, RTX 4070 Ti):
+- **A pack with every texture of the game** (9,310 DDS files, 1.1 GB): found in 30 ms, up to 487 read in a run to a song, 40 MB in
+  use. On the song list, the frame with the pack and the one without it differ as two frames of the same do (0.17 and 0.13
+  of 255 on average).
+- **Colors:** the fret bars (8_8_8_8) replaced by a red PNG are red; they were blue.
+- **Budget:** the same pack held to 12 MB: 276 images read, 111 given up, 156 waiting in a song, which looks as the console's.
+- **Damaged files:** 291,514 images cut or with bytes changed, read under the address and undefined behavior sanitizers: no error.
+- **Order and reload:** with three packs, the image of the last one is drawn; taking its file away shows the one below in about a
+  second, and taking them all away the game's own.
+
+**Limits:**
+- Not for signed readings, cubes and 3D textures, nor on the Xenos path.
+- An image's memory is counted from the file's header; the packs' folders are read once unless `texture_reload` is on.
+- A device without BC formats draws the game's own for the compressed files, with a warning.
+
+## D-next-11 — The picture's first row and column, which a full-screen background does not reach (2026-12-23, Gustavo)
+
+**Context:** GH Warriors of Rock's issue #41: with the render scale above 1, the 3D scene showed behind a black menu in the picture's first
+row and first column, and nowhere else. Direct3D 9 has its pixel centers at whole coordinates and the host half a pixel after
+them, so everything is drawn half a guest pixel to the right and down (`PA_SU_VTX_CNTL`; the SDK's `GetHostViewport`). That half
+pixel is 0.75 of a host pixel at a scale of 1.5: a rectangle from the guest's pixel 0 passes the center of the host's first pixel, which
+keeps what was there. At a scale of 1 the edge is on the center, and the pixel is drawn. The same happens on the Xenos path, whose resolves
+fill the gap (the SDK's `gpu.xenos.resolve_resolution_scale_fill_half_pixel_offset`).
+
+**Decision:** `Profile::fill_screen_edge` (false): Present shows the first drawn column and row in place of the ones before them.
+- `RenderScale::UndrawnColumns` and `UndrawnRows` count them: the host's pixel centers before half the scale. None at 1, one up to
+  3, two up to 5.
+- `Blitter::Options::undrawn_columns` and `undrawn_rows`: the last blit, or the gamma ramp's before it, reads no texel before them. No pass
+  and no draw more, and nothing at a scale of 1.
+- `native_x_renderer.fill_screen_edge` (true) turns it off, for an A/B.
+
+**Alternatives:** filling at each resolve, as the SDK does (a pass for every resolve of a scaled target, for a gap only the
+last picture shows); moving the draws half a pixel (every texture copied one to one would be read between two texels); wider
+full-screen rectangles in the game's hooks (each game's own list of them).
+
+**Results** (GH Warriors of Rock, the black Difficulty menu after a failed song; lit pixels in row 0 and column 0):
+
+| Output | Scale | Before | With it |
+|---|---|---|---|
+| 1920x1080 | 1.5 | 1684 and 927 | 0 and 0 |
+| 3840x2160 | 3 | 2924 and 1471 | 0 and 0 |
+| 3440x1440 | 2.69 x 2 | 1735 and 0 | 1 and 0 |
+
+At 3440x1440 the menu starts inside the picture, where the game's own black bars end: the pixel left in row 0 is that seam's, a line
+down the whole picture, which is the game's to cover (its `src/widescreen.cpp` does since the same day; 0 and 0 with it). Not looked at: the other games, which keep their edge until their profile asks.
+
+**Revisit if:** a game shows a line at the edge of a picture inside the frame (a split screen, a mirror).
+
 # The macOS port's decisions
 
 On the branch `feat/macos`: `D-mac-N` until it is merged into `main` and they take their numbers. Its commits' messages

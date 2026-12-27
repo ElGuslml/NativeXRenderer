@@ -32,14 +32,16 @@ class DisplayGamma {
 
   // The front buffer (`width` × `height`, read through the guest texture `swizzle`, of the guest texture
   // format `guest_format`) through the current ramp, as a texture of the same size. nullptr if off.
+  // `undrawn_columns`, `undrawn_rows`: BlitOptions' (D-next-11).
   Diligent::ITextureView* Apply(Diligent::IDeviceContext* context, Blitter& blit, Diligent::ITextureView* front,
-                                uint32_t width, uint32_t height, uint32_t guest_format, uint32_t swizzle);
+                                uint32_t width, uint32_t height, uint32_t guest_format, uint32_t swizzle,
+                                uint32_t undrawn_columns, uint32_t undrawn_rows);
   // The same into `target` (a render target view, the swap chain's back buffer) at (`x`, `y`): the ramp's result
   // rounded to a 16-bit float as Apply's texture holds it, so the picture is the one Apply and a copy of its texture
   // make, in one pass (D163; at an offset inside bars, D-mac-7). False if off.
   bool ApplyInto(Diligent::IDeviceContext* context, Blitter& blit, Diligent::ITextureView* front, uint32_t width,
-                 uint32_t height, uint32_t guest_format, uint32_t swizzle, Diligent::ITextureView* target,
-                 int32_t x = 0, int32_t y = 0);
+                 uint32_t height, uint32_t guest_format, uint32_t swizzle, uint32_t undrawn_columns,
+                 uint32_t undrawn_rows, Diligent::ITextureView* target, int32_t x = 0, int32_t y = 0);
 
  private:
   void Update(Diligent::IDeviceContext* context);

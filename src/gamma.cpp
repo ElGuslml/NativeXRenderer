@@ -82,7 +82,8 @@ void DisplayGamma::Update(IDeviceContext* context) {
 }
 
 ITextureView* DisplayGamma::Apply(IDeviceContext* context, Blitter& blit, ITextureView* front, uint32_t width,
-                                  uint32_t height, uint32_t guest_format, uint32_t swizzle) {
+                                  uint32_t height, uint32_t guest_format, uint32_t swizzle, uint32_t undrawn_columns,
+                                  uint32_t undrawn_rows) {
   if (!graphics_ || !front || !width || !height) return nullptr;
   Update(context);
   if (!target_ || target_->GetDesc().Width != width || target_->GetDesc().Height != height) {
@@ -100,6 +101,8 @@ ITextureView* DisplayGamma::Apply(IDeviceContext* context, Blitter& blit, ITextu
   }
   Blitter::Options options;
   RampOptions(guest_format, width, height, swizzle, options);
+  options.undrawn_columns = undrawn_columns;
+  options.undrawn_rows = undrawn_rows;
   ITextureView* target = target_->GetDefaultView(TEXTURE_VIEW_RENDER_TARGET);
   Blitter::Rect rect{0, 0, width, height};
   blit.Copy(context, front, Blitter::Source::kColorGamma, rect, target, rect, options);
@@ -107,13 +110,15 @@ ITextureView* DisplayGamma::Apply(IDeviceContext* context, Blitter& blit, ITextu
 }
 
 bool DisplayGamma::ApplyInto(IDeviceContext* context, Blitter& blit, ITextureView* front, uint32_t width,
-                             uint32_t height, uint32_t guest_format, uint32_t swizzle, ITextureView* target, int32_t x,
-                             int32_t y) {
+                             uint32_t height, uint32_t guest_format, uint32_t swizzle, uint32_t undrawn_columns,
+                             uint32_t undrawn_rows, ITextureView* target, int32_t x, int32_t y) {
   if (!graphics_ || !front || !target || !width || !height) return false;
   Update(context);
   Blitter::Options options;
   RampOptions(guest_format, width, height, swizzle, options);
   options.gamma_half = true;
+  options.undrawn_columns = undrawn_columns;
+  options.undrawn_rows = undrawn_rows;
   Blitter::Rect from{0, 0, width, height};
   Blitter::Rect to{x, y, width, height};
   blit.Copy(context, front, Blitter::Source::kColorGamma, from, target, to, options);

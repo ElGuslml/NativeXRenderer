@@ -24,6 +24,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <unordered_set>
 
 #include "Buffer.h"
 #include "DeviceContext.h"
@@ -61,9 +62,10 @@ class GuestTextures final : public rex::gpu::TextureCache {
   // the fetch constant has no loadable texture, or (`other_dimension` set) has a texture of another
   // dimension: the translator binds a stacked and a 3D texture for the same fetch and picks one at run
   // time, so one of the two bindings never matches. A signed binding (`is_signed`) gets the texture's bits
-  // read as signed normalized values when its format has such a reading (D85).
+  // read as signed normalized values when its format has such a reading (D85). `image_mips`: the view is an image's in
+  // the texture's place, with mips (D-next-10).
   Diligent::ITextureView* GetView(uint32_t fetch_constant, rex::xenos::FetchOpDimension dimension,
-                                  bool is_signed, bool& other_dimension);
+                                  bool is_signed, bool& other_dimension, bool& image_mips);
 
   // Once per frame: `frame` is the frame starting, `completed_frame` the last one the GPU finished (the
   // SDK's LRU destroys textures only after their last use completed).
@@ -125,8 +127,10 @@ class GuestTextures final : public rex::gpu::TextureCache {
   uint32_t seen_mask_ = 0;
   uint64_t generation_ = 1;
   Stats stats_;
-  // Images that replace guest textures by their base level's hash: D176's folder and D177's choices of the game.
+  // Images that replace guest textures by their base level's hash: the folders' (D176, D-next-10) and D177's choices of
+  // the game.
   std::unique_ptr<TextureReplacements> replacements_;
+  std::unordered_set<uint64_t> dumped_;  // the hashes native_x_renderer_texture_dump has written
 };
 
 }  // namespace native_x_renderer
