@@ -14,6 +14,7 @@
 #include <rex/hash.h>
 #include <rex/logging/log_category.h>
 #include <rex/math.h>
+#include <rex/path_settings.h>
 
 #include <rex/platform/file.h>
 #include <rex/string/text.h>
@@ -149,7 +150,10 @@ void DumpTexture(const DumpedKey& key, const texture_util::TextureGuestLayout& l
     header[25] = 0xFF000000;
   }
   header[26] = 0x1000;  // DDSCAPS_TEXTURE
-  std::filesystem::path folder = rex::platform::GetExecutableFolder() / "texture_dump";
+  // An .app is signed, and replaced by an update: with the player's data then (D-mac-11).
+  std::filesystem::path folder =
+      (rex::platform::IsPackagedApp() ? REX_PATHS().user_root.Get() : rex::platform::GetExecutableFolder()) /
+      "texture_dump";
   std::error_code error;
   std::filesystem::create_directories(folder, error);
   const std::filesystem::path path =

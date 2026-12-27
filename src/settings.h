@@ -466,7 +466,8 @@ class Settings final : public rex::SettingOwner {
   // texture_replacements.cpp
   REX_SETTING(bool, texture_dump, false,
               "Write each 2D DXT1, DXT3, DXT5 or 8_8_8_8 texture's base level the first time it loads, as a DDS "
-                    "file named by its hash in texture_dump next to the executable (D176)");
+                    "file named by its hash in texture_dump next to the executable (D176), or in the user data folder "
+                    "for a macOS .app (D-mac-11)");
   // tools.cpp
   REX_SETTING(std::string, prepare_pipelines, "",
               "Tool mode (D129): compile the pipeline list beside the executable and the stored pipelines for "

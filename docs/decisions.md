@@ -7573,3 +7573,12 @@ changed. In GH Warriors of Rock on a MacBook Air M5 that was half the command pr
 **Not measured:** Windows, where the code is the same.
 
 **Revisit if:** something here starts to follow the constants through the registers.
+
+## D-mac-11 — An .app's texture dump goes in the user data folder (2026-12-27, Gustavo)
+
+**Decision:** `native_x_renderer.texture_dump` (D176) writes to `texture_dump` in the SDK's `app.user_root` when the game
+runs in a macOS .app; next to the executable otherwise, as before.
+
+**Why:** next to the executable is inside the .app, which is signed and which an update replaces. The images that replace
+textures are read from a folder the game names: a relative one is still the executable's, so a game in an .app gives an
+absolute one.
