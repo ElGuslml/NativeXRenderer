@@ -45,6 +45,8 @@ that line.
 - `Profile::fill_screen_edge` (D-next-11), off unless the game asks: at a render scale above 1, the picture's first row and
   column, which a full-screen background does not reach, no longer show the 3D scene behind a menu. The setting
   `native_x_renderer.fill_screen_edge` turns it off.
+- **Linux** (D-next-12), with the SDK's SDL window on X11 or Wayland. Nothing changes for a game on Windows. DLSS and FSR
+  3.1 are not built there. The first three changes are Parker Rowe's.
 
 ### Fixed
 
@@ -52,6 +54,8 @@ that line.
   already made with them swapped to make up for it shows them swapped now. `texture_dump` writes the 8_8_8_8 files with their
   colors as drawn.
 - An image larger than a texture without mips shimmered: its own mips are used.
+- On Linux: a fullscreen game drew at the size its window had before its first frame (D-next-13), and could crash as it
+  closed (D-next-14).
 
 ## 0.12.1 (2026-12-08)
 
