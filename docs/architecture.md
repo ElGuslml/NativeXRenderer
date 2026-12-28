@@ -424,7 +424,7 @@ estimates from replay timings, and Phase 3 replaces them with A/B measurements.
 
 - **A D3D12 backend.** DiligentCore supports one, but the SDK's translator for D3D12 produces DXBC with its
   own root signature. Revisit after Phase 6.
-- **macOS.** Linux builds and runs since D-next-9.
+- **macOS.** Linux builds and runs since D-next-12.
 - **Our own shader translator,** or offline shader compilation as in Unleashed. The SDK translator is
   proven on these games.
 - **Removing the command processor.**

@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <string>
 #include <vector>
 
 #include <rex/result.h>
@@ -211,6 +212,11 @@ struct Profile {
   // resolves into them from a larger target average the texels each one covers (D127; the cvar
   // native_x_renderer_unscaled_screen_fractions turns it off).
   bool unscaled_screen_fractions = false;
+  // The game draws its full-screen backgrounds from pixel 0, without Direct3D 9's half pixel: above the guest's
+  // resolution they do not reach the picture's first row and column, where the 3D scene behind a menu shows. With this,
+  // Present shows the first row and column drawn in their place (D-next-11; the setting
+  // native_x_renderer.fill_screen_edge turns it off).
+  bool fill_screen_edge = false;
   // DLSS, DLAA and FSR 3.1 (D161): after the upscale point, a draw of the output's size with a perspective matrix that
   // tests depth against the main 3D view's depth, which was drawn jittered, gets the view's jitter, brought to its
   // target's scale, so that its depth test meets the view's surfaces as the view drew them in every frame. GH Warriors
@@ -369,5 +375,18 @@ inline constexpr float kAutoLeast = 0.35f;
 void ReplaceTexture(uint64_t hash, const std::filesystem::path& image, float brightness);
 // The same image decoded now, not shown, so a later ReplaceTexture with it is at once. Two at most are kept.
 void PreloadTextureImage(const std::filesystem::path& image, float brightness);
+// D-next-9: the texture whose base level hashes to `copy` is the game's own copy of `original` with other bytes. While
+// ReplaceTexture chose nothing for the copy, and the folder has no image named by its hash, it is drawn with the folder's
+// image for the original (D176). A copy of a copy is not followed. From any thread; nothing without NativeXRenderer.
+void SetTextureCopy(uint64_t copy, uint64_t original);
+// D-next-10: folders of images over the game's textures, each image named by a texture's hash as in D176's folder: a
+// game's mod packs. A later pack's image wins over an earlier one's; D176's own folder wins over all of them, and
+// ReplaceTexture over everything. `name`: the pack's, for the log. Called before the renderer starts; nothing without
+// NativeXRenderer.
+struct TexturePack {
+  std::string name;
+  std::filesystem::path folder;
+};
+void SetTexturePacks(std::vector<TexturePack> packs);
 
 }  // namespace native_x_renderer

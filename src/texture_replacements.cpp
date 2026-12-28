@@ -3,29 +3,22 @@
 #include "texture_replacements.h"
 #include "settings.h"
 
-#include <native_x_renderer/native_x_renderer.h>
 #include <rex/platform/file.h>
-#include <rex/string/text.h>
 #include <rex/logging/log_category.h>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 #include <algorithm>
-#include <cctype>
 #include <chrono>
-#include <condition_variable>
-#include <deque>
-#include <fstream>
-#include <iterator>
+#include <format>
+#include <optional>
 
-// The image decoders of stb_image (the SDK's thirdparty), private to this file: PNG, JPEG, BMP and TGA.
-#define STB_IMAGE_STATIC
-#define STB_IMAGE_IMPLEMENTATION
-#define STBI_ONLY_PNG
-#define STBI_ONLY_JPEG
-#define STBI_ONLY_BMP
-#define STBI_ONLY_TGA
-#define STBI_NO_STDIO
-#include "stb_image.h"
-
+#include "GraphicsAccessories.hpp"
 
 namespace native_x_renderer {
 
@@ -33,84 +26,51 @@ using namespace Diligent;
 
 namespace {
 
+constexpr size_t kFew = 64;                // images: as many are read at the start, and logged one by one
+constexpr size_t kFewChanges = 8;          // files changed while running: as many are logged one by one
+constexpr uint64_t kUnusedFrames = 300;    // an image not drawn for this long may be given up for another
+constexpr uint64_t kQueuedFrames = 8;      // no queued draw is older
+constexpr auto kReloadEvery = std::chrono::milliseconds(500);
+constexpr uint32_t kIdentity = 03210;      // the channels in their own order, 3 bits each
+
+long long MillisecondsSince(std::chrono::steady_clock::time_point start) {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+}
+
+int HexDigit(std::filesystem::path::value_type c) {
+  if (c >= '0' && c <= '9') return int(c - '0');
+  if (c >= 'A' && c <= 'F') return int(c - 'A') + 10;
+  if (c >= 'a' && c <= 'f') return int(c - 'a') + 10;
+  return -1;
+}
+
 // The hash that names an image: its first 16 characters hexadecimal, and no 17th hexadecimal one.
-bool HashOf(const std::filesystem::path& file, uint64_t& hash) {
-  std::string stem = file.stem().string();
-  if (stem.size() < 16 || (stem.size() > 16 && std::isxdigit(uint8_t(stem[16])))) return false;
+std::optional<uint64_t> HashOf(const std::filesystem::path& file) {
+  const std::filesystem::path::string_type stem = file.stem().native();
+  if (stem.size() < 16 || (stem.size() > 16 && HexDigit(stem[16]) >= 0)) return std::nullopt;
+  uint64_t hash = 0;
   for (size_t i = 0; i < 16; ++i) {
-    if (!std::isxdigit(uint8_t(stem[i]))) return false;
+    const int digit = HexDigit(stem[i]);
+    if (digit < 0) return std::nullopt;
+    hash = hash << 4 | uint64_t(digit);
   }
-  hash = std::strtoull(stem.substr(0, 16).c_str(), nullptr, 16);
-  return true;
+  return hash;
 }
 
-bool IsImage(const std::filesystem::path& file) {
-  std::string ext = file.extension().string();
-  std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return char(std::tolower(c)); });
-  return ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".bmp" || ext == ".tga";
+std::string PathUtf8(const std::filesystem::path& path) {
+  const std::u8string text = path.u8string();
+  return std::string(text.begin(), text.end());
 }
 
-// The next level, each texel the average of the 2x2 (or 2x1, 1x2) texels it covers.
-std::vector<uint8_t> HalfLevel(const std::vector<uint8_t>& src, uint32_t w, uint32_t h, uint32_t& nw, uint32_t& nh) {
-  nw = std::max(1u, w / 2);
-  nh = std::max(1u, h / 2);
-  std::vector<uint8_t> dst(size_t(nw) * nh * 4);
-  for (uint32_t y = 0; y < nh; ++y) {
-    const uint32_t y0 = std::min(h - 1, y * 2), y1 = std::min(h - 1, y * 2 + 1);
-    for (uint32_t x = 0; x < nw; ++x) {
-      const uint32_t x0 = std::min(w - 1, x * 2), x1 = std::min(w - 1, x * 2 + 1);
-      for (uint32_t c = 0; c < 4; ++c) {
-        const uint32_t sum = src[(size_t(y0) * w + x0) * 4 + c] + src[(size_t(y0) * w + x1) * 4 + c] +
-                             src[(size_t(y1) * w + x0) * 4 + c] + src[(size_t(y1) * w + x1) * 4 + c];
-        dst[(size_t(y) * nw + x) * 4 + c] = uint8_t((sum + 2) / 4);
-      }
-    }
-  }
-  return dst;
-}
-
-// An image file decoded with its mips, its colors times `brightness` toward black (kAutoBrightness: as much as its
-// average luminance is above kAutoLuminance, to at most kAutoLeast); false if it cannot be read.
-bool DecodeImage(const std::filesystem::path& path, float brightness, TextureReplacements::Decoded& decoded) {
-  std::ifstream in(path, std::ios::binary);
-  std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-  int w = 0, h = 0, channels = 0;
-  stbi_uc* pixels = bytes.empty() ? nullptr
-                                  : stbi_load_from_memory(bytes.data(), int(bytes.size()), &w, &h, &channels, 4);
-  if (!pixels || w <= 0 || h <= 0 || w > 16384 || h > 16384) {
-    REXLOG_WARN("[native_x_renderer] texture replacements: {} could not be read{}{}", path.string(),
-                pixels ? "" : ": ", pixels ? "" : stbi_failure_reason());
-    if (pixels) stbi_image_free(pixels);
-    return false;
-  }
-  decoded.file = path.filename().string();
-  decoded.width = uint32_t(w);
-  decoded.height = uint32_t(h);
-  decoded.levels.clear();
-  decoded.levels.emplace_back(pixels, pixels + size_t(w) * h * 4);
-  stbi_image_free(pixels);
-  std::vector<uint8_t>& base = decoded.levels.front();
-  if (brightness < 0.0f) {
-    double sum = 0.0;
-    for (size_t i = 0; i < base.size(); i += 4) sum += 0.2126 * base[i] + 0.7152 * base[i + 1] + 0.0722 * base[i + 2];
-    const double luminance = sum / (double(w) * h * 255.0);
-    brightness = luminance > kAutoLuminance ? std::max(kAutoLeast, float(kAutoLuminance / luminance)) : 1.0f;
-  }
-  decoded.brightness = std::clamp(brightness, 0.0f, 1.0f);
-  if (decoded.brightness < 1.0f) {
-    const uint32_t factor = uint32_t(std::lround(decoded.brightness * 256.0f));
-    for (size_t i = 0; i < base.size(); i += 4) {
-      for (size_t c = 0; c < 3; ++c) base[i + c] = uint8_t((base[i + c] * factor + 128) >> 8);
-    }
-  }
-  uint32_t lw = decoded.width, lh = decoded.height;
-  while (lw > 1 || lh > 1) {
-    uint32_t nw, nh;
-    decoded.levels.push_back(HalfLevel(decoded.levels.back(), lw, lh, nw, nh));
-    lw = nw;
-    lh = nh;
-  }
-  return true;
+// The folders' images' memory: native_x_renderer_texture_memory_mb, or a share of the GPU's.
+uint64_t MemoryBudget(IRenderDevice* device) {
+  const int32_t setting = GetSettings().texture_memory_mb.Get();
+  if (setting > 0) return uint64_t(setting) << 20;
+  const GraphicsAdapterInfo& adapter = device->GetAdapterInfo();
+  // On a GPU whose whole memory the CPU sees, all of it is counted as unified.
+  const uint64_t memory = adapter.Memory.LocalMemory + adapter.Memory.UnifiedMemory;
+  const bool shared = adapter.Type == ADAPTER_TYPE_INTEGRATED;
+  return std::clamp<uint64_t>(shared ? memory / 8 : memory / 4, uint64_t(256) << 20, uint64_t(shared ? 1024 : 4096) << 20);
 }
 
 // D177: the game's choices, from any thread, and the images decoded for them on one worker thread.
@@ -144,20 +104,31 @@ class Choices {
     QueueLocked({image, brightness});
   }
 
+  void SetCopy(uint64_t copy, uint64_t original) {
+    std::lock_guard lock(mutex_);
+    copies_[copy] = original;
+    ++version_;
+  }
+
+  std::unordered_map<uint64_t, uint64_t> Copies() {
+    std::lock_guard lock(mutex_);
+    return copies_;
+  }
+
   uint64_t version() const { return version_.load(std::memory_order_acquire); }
 
   // The requests, with each image decoded so far (null while it is not).
   struct Request {
     uint64_t hash;
     Wanted wanted;
-    std::shared_ptr<const TextureReplacements::Decoded> decoded;
+    std::shared_ptr<const TextureImage> decoded;
   };
   std::vector<Request> Requests(uint64_t& version) {
     std::lock_guard lock(mutex_);
     version = version_;
     std::vector<Request> out;
     for (const auto& [hash, wanted] : requested_) {
-      std::shared_ptr<const TextureReplacements::Decoded> found;
+      std::shared_ptr<const TextureImage> found;
       for (const auto& [key, decoded] : cache_) {
         if (key == wanted) found = decoded;
       }
@@ -185,11 +156,13 @@ class Choices {
       Wanted wanted = queue_.front();
       queue_.pop_front();
       lock.unlock();
-      auto decoded = std::make_shared<TextureReplacements::Decoded>();
+      auto decoded = std::make_shared<TextureImage>();
+      decoded->file = FileNameUtf8(wanted.image);
       const auto start = std::chrono::steady_clock::now();
-      const bool read = DecodeImage(wanted.image, wanted.brightness, *decoded);
-      const auto ms =
-          std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+      std::string error;
+      const bool read = ReadTextureImage(ReadImageFile(wanted.image), wanted.brightness, *decoded, error);
+      const auto ms = MillisecondsSince(start);
+      if (!read) REXLOG_WARN("[native_x_renderer] texture replacements: {} not taken: {}", decoded->file, error);
       lock.lock();
       if (!read) continue;
       REXLOG_INFO("[native_x_renderer] texture image {} decoded in {} ms ({}x{}, brightness {:.2f})",
@@ -211,14 +184,26 @@ class Choices {
   std::thread worker_;
   bool stop_ = false;
   std::deque<Wanted> queue_;
-  std::vector<std::pair<Wanted, std::shared_ptr<const TextureReplacements::Decoded>>> cache_;
+  std::vector<std::pair<Wanted, std::shared_ptr<const TextureImage>>> cache_;
   std::unordered_map<uint64_t, Wanted> requested_;
+  std::unordered_map<uint64_t, uint64_t> copies_;  // D-next-9: a copy's hash, its original's
   std::atomic<uint64_t> version_{0};
 };
 
 Choices& TheChoices() {
   static Choices choices;
   return choices;
+}
+
+// The packs the game gave (SetTexturePacks), taken when the renderer starts.
+struct Packs {
+  std::mutex mutex;
+  std::vector<TexturePack> list;
+};
+
+Packs& ThePacks() {
+  static Packs packs;
+  return packs;
 }
 
 }  // namespace
@@ -231,125 +216,400 @@ void PreloadTextureImage(const std::filesystem::path& image, float brightness) {
   TheChoices().Preload(image, brightness);
 }
 
+void SetTextureCopy(uint64_t copy, uint64_t original) { TheChoices().SetCopy(copy, original); }
+
+void SetTexturePacks(std::vector<TexturePack> packs) {
+  std::lock_guard lock(ThePacks().mutex);
+  ThePacks().list = std::move(packs);
+}
+
 TextureReplacements::~TextureReplacements() {
+  {
+    std::lock_guard lock(mutex_);
+    stop_ = true;
+  }
+  wake_.notify_all();
   if (worker_.joinable()) worker_.join();
 }
 
-bool TextureReplacements::Initialize(IRenderDevice* device) {
+void TextureReplacements::Initialize(IRenderDevice* device) {
   device_ = device;
-  const std::string setting = GetSettings().texture_replacements.Get();
-  if (setting.empty()) return false;
-  std::filesystem::path folder = std::filesystem::u8path(setting);
-  if (folder.is_relative()) folder = rex::platform::GetExecutableFolder() / folder;
-  std::error_code error;
-  if (!std::filesystem::is_directory(folder, error)) {
-    REXLOG_INFO("[native_x_renderer] texture replacements: no folder {}", folder.string());
-    return false;
+  {
+    std::lock_guard lock(ThePacks().mutex);
+    folders_ = ThePacks().list;
   }
-  std::vector<std::pair<uint64_t, std::filesystem::path>> files;
-  for (auto it = std::filesystem::recursive_directory_iterator(
-           folder, std::filesystem::directory_options::skip_permission_denied, error);
-       !error && it != std::filesystem::recursive_directory_iterator(); it.increment(error)) {
-    uint64_t hash;
-    if (it->is_regular_file(error) && IsImage(it->path()) && HashOf(it->path(), hash)) {
-      files.emplace_back(hash, it->path());
-    }
+  if (const std::string setting = GetSettings().texture_replacements.Get(); !setting.empty()) {
+    std::filesystem::path folder = std::filesystem::path(std::u8string(setting.begin(), setting.end()));
+    if (folder.is_relative()) folder = rex::platform::GetExecutableFolder() / folder;
+    folders_.push_back({"native_x_renderer_texture_replacements", std::move(folder)});
   }
-  // One image a hash: the first by its path, so the same folder always gives the same one.
-  std::sort(files.begin(), files.end(), [](const auto& a, const auto& b) { return a.second < b.second; });
-  std::vector<std::pair<uint64_t, std::filesystem::path>> unique;
-  for (const auto& file : files) {
-    auto same = std::find_if(unique.begin(), unique.end(), [&](const auto& u) { return u.first == file.first; });
-    if (same != unique.end()) {
-      REXLOG_WARN("[native_x_renderer] texture replacements: {} and {} name the same texture; the first is used",
-                  same->second.string(), file.second.string());
-      continue;
-    }
-    unique.push_back(file);
-  }
-  if (unique.empty()) {
-    REXLOG_INFO("[native_x_renderer] texture replacements: no image named by a texture's hash in {}", folder.string());
-    return false;
-  }
-  REXLOG_INFO("[native_x_renderer] texture replacements: {} images in {}, decoding", unique.size(), folder.string());
-  worker_ = std::thread([this, unique = std::move(unique)]() mutable { DecodeFolder(std::move(unique)); });
-  return true;
+  if (folders_.empty()) return;
+  budget_ = MemoryBudget(device);
+  reload_ = GetSettings().texture_reload.Get();
+  worker_ = std::thread([this] {
+#ifdef _WIN32
+    SetThreadDescription(GetCurrentThread(), L"NativeXRenderer texture images");
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#endif
+    Work();
+  });
 }
 
-void TextureReplacements::DecodeFolder(std::vector<std::pair<uint64_t, std::filesystem::path>> files) {
+// Every image of the folders, one a hash: the last folder's; within a folder, the first by its path, so that the same
+// folder always gives the same one.
+TextureReplacements::Files TextureReplacements::Scan(bool first) const {
+  Files files;
+  std::vector<size_t> found(folders_.size()), covered(folders_.size());
+  for (uint32_t i = 0; i < folders_.size(); ++i) {
+    std::vector<std::pair<uint64_t, File>> here;
+    std::error_code error;
+    for (auto it = std::filesystem::recursive_directory_iterator(
+             folders_[i].folder, std::filesystem::directory_options::skip_permission_denied, error);
+         !error && it != std::filesystem::recursive_directory_iterator(); it.increment(error)) {
+      std::error_code ignored;
+      const std::optional<uint64_t> hash = HashOf(it->path());
+      if (!hash || !it->is_regular_file(ignored) || !IsTextureImage(it->path())) continue;
+      here.push_back({*hash, {it->path(), i, it->last_write_time(ignored), it->file_size(ignored)}});
+    }
+    std::sort(here.begin(), here.end(), [](const auto& a, const auto& b) { return a.second.path < b.second.path; });
+    for (auto& [hash, file] : here) {
+      auto [at, added] = files.try_emplace(hash, file);
+      if (added) {
+        ++found[i];
+      } else if (at->second.folder == i) {
+        if (first) {
+          REXLOG_WARN("[native_x_renderer] texture images: {} and {} name the same texture; the first is used",
+                      PathUtf8(at->second.path), PathUtf8(file.path));
+        }
+      } else {
+        ++found[i];
+        ++covered[at->second.folder];
+        at->second = std::move(file);
+      }
+    }
+  }
+  if (first) {
+    for (size_t i = 0; i < folders_.size(); ++i) {
+      if (!found[i]) {
+        REXLOG_INFO("[native_x_renderer] texture images: none named by a texture's hash in {} ({})", folders_[i].name,
+                    PathUtf8(folders_[i].folder));
+      } else {
+        REXLOG_INFO("[native_x_renderer] texture images: {} in {} ({}){}", found[i], folders_[i].name,
+                    PathUtf8(folders_[i].folder),
+                    covered[i] ? std::format(", {} of them covered by a later folder's", covered[i]) : std::string());
+      }
+    }
+  }
+  return files;
+}
+
+void TextureReplacements::Work() {
   const auto start = std::chrono::steady_clock::now();
-  for (const auto& [hash, path] : files) {
-    Decoded decoded;
-    if (!DecodeImage(path, 1.0f, decoded)) continue;
-    std::lock_guard lock(mutex_);
-    decoded_.emplace_back(hash, std::move(decoded));
-    pending_ = true;
+  Files applied = Scan(true);
+  REXLOG_INFO("[native_x_renderer] texture images: {} textures have one (found in {} ms); at most {} MB of them{}",
+              applied.size(), MillisecondsSince(start), budget_ >> 20, reload_ ? ", changed files read again" : "");
+  log_each_ = applied.size() <= kFew || GetSettings().texture_log.Get();
+  Files last = applied;
+  auto next_scan = std::chrono::steady_clock::now() + kReloadEvery;
+  std::unique_lock lock(mutex_);
+  files_ = std::make_unique<Files>(applied);
+  pending_ = true;
+  for (;;) {
+    const auto ready = [this] { return stop_ || !queue_.empty(); };
+    if (reload_) {
+      wake_.wait_until(lock, next_scan, ready);
+    } else {
+      wake_.wait(lock, ready);
+    }
+    if (stop_) return;
+    if (!queue_.empty()) {
+      const auto [hash, file] = std::move(queue_.front());
+      queue_.pop_front();
+      lock.unlock();
+      Result result;
+      try {
+        result = Load(hash, file);
+      } catch (const std::exception& e) {  // no memory for it
+        REXLOG_WARN("[native_x_renderer] texture images: {} not taken: {}", PathUtf8(file.path), e.what());
+        result = {};
+        result.hash = hash;
+        result.file = file;
+      }
+      lock.lock();
+      results_.push_back(std::move(result));
+      pending_ = true;
+    }
+    if (!reload_ || std::chrono::steady_clock::now() < next_scan) continue;
+    // A change is taken once two looks agree, so that a file is not read while a program writes it.
+    lock.unlock();
+    Files now = Scan(false);
+    const bool changed = now == last && now != applied;
+    if (changed) applied = now;
+    last = std::move(now);
+    next_scan = std::chrono::steady_clock::now() + kReloadEvery;
+    lock.lock();
+    if (changed) {
+      files_ = std::make_unique<Files>(applied);
+      pending_ = true;
+    }
   }
-  REXLOG_INFO("[native_x_renderer] texture replacements: decoded in {} ms",
-              std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count());
 }
 
-bool TextureReplacements::Make(uint64_t hash, const Decoded& decoded, Replacement& replacement) {
-  TextureDesc desc;
+TextureReplacements::Result TextureReplacements::Load(uint64_t hash, const File& file) {
+  Result result;
+  result.hash = hash;
+  result.file = file;
+  const auto start = std::chrono::steady_clock::now();
+  std::vector<uint8_t> bytes = ReadImageFile(file.path);
+  std::error_code gone;
+  if (bytes.empty() && reload_ && !std::filesystem::exists(file.path, gone)) return result;  // the next look says so
+  result.bytes = TextureImageBytes(bytes);
+  if (result.bytes && memory_ + result.bytes > budget_) {
+    result.no_room = true;
+    return result;
+  }
+  TextureImage image;
+  image.file = FileNameUtf8(file.path);
+  std::string error;
+  if (!ReadTextureImage(std::move(bytes), 1.0f, image, error)) {
+    REXLOG_WARN("[native_x_renderer] texture images: {} not taken: {}", PathUtf8(file.path), error);
+    return result;
+  }
   const std::string name = std::format("NativeXRenderer replacement {:016X}", hash);
-  desc.Name = name.c_str();
+  if (!Make(image, name.c_str(), result.picture)) return result;
+  result.picture.bytes = result.bytes;
+  memory_ += result.bytes;
+  if (log_each_) {
+    REXLOG_INFO("[native_x_renderer] texture {:016X}: {} ready ({}x{}, {} levels, {}, {} ms)", hash, image.file, image.width,
+                image.height, image.levels.size(), GetTextureFormatAttribs(image.format).Name, MillisecondsSince(start));
+  }
+  return result;
+}
+
+bool TextureReplacements::Make(const TextureImage& image, const char* name, Picture& picture) const {
+  TextureDesc desc;
+  desc.Name = name;
   desc.Type = RESOURCE_DIM_TEX_2D_ARRAY;  // what a 1D or 2D binding samples, as the guest textures
-  desc.Width = decoded.width;
-  desc.Height = decoded.height;
+  desc.Width = image.width;
+  desc.Height = image.height;
   desc.ArraySize = 1;
-  desc.MipLevels = uint32_t(decoded.levels.size());
-  desc.Format = TEX_FORMAT_RGBA8_UNORM;
+  desc.MipLevels = uint32_t(image.levels.size());
+  desc.Format = image.format;
   desc.Usage = USAGE_IMMUTABLE;
   desc.BindFlags = BIND_SHADER_RESOURCE;
   std::vector<TextureSubResData> data;
-  uint32_t w = decoded.width;
-  for (const std::vector<uint8_t>& level : decoded.levels) {
-    data.push_back(TextureSubResData{level.data(), uint64_t(w) * 4});
-    w = std::max(1u, w / 2);
+  for (const TextureImage::Level& level : image.levels) {
+    data.push_back(TextureSubResData{image.data.data() + level.offset, level.stride});
   }
   TextureData initial{data.data(), uint32_t(data.size())};
-  replacement.file = decoded.file;
-  device_->CreateTexture(desc, &initial, &replacement.texture);
-  if (!replacement.texture) {
-    REXLOG_WARN("[native_x_renderer] texture replacements: {} ({}x{}) could not be made a texture", decoded.file,
-                decoded.width, decoded.height);
+  const bool compressed = GetTextureFormatAttribs(image.format).ComponentType == COMPONENT_TYPE_COMPRESSED;
+  picture = {};
+  picture.file = image.file;
+  picture.channels = image.channels;
+  if (!compressed || device_->GetDeviceInfo().Features.TextureCompressionBC == DEVICE_FEATURE_STATE_ENABLED) {
+    device_->CreateTexture(desc, &initial, &picture.texture);
+  }
+  if (!picture.texture) {
+    REXLOG_WARN("[native_x_renderer] texture images: {} ({}x{}, {}) could not be made a texture", image.file, image.width,
+                image.height, GetTextureFormatAttribs(image.format).Name);
     return false;
   }
-  replacement.view = replacement.texture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
   return true;
+}
+
+// The shader picks its components from the host texture by `swizzle`. The view gives each host component the channel of
+// the picture that the shader puts it in, so the shader ends with the picture's own channels: a texture kept as B, G, R, A
+// (8_8_8_8, 1_5_5_5), an alpha alone in a k_8.
+ITextureView* TextureReplacements::View(Picture& picture, uint32_t swizzle, uint32_t channels) {
+  constexpr uint32_t kOne = 5;
+  uint32_t order = 0;
+  for (uint32_t host = 0; host < 4; ++host) {
+    uint32_t from = host;
+    for (uint32_t c = 0; c < 4 && picture.channels != 2; ++c) {
+      if (((swizzle >> (3 * c)) & 7) == host) {
+        from = c;
+        break;
+      }
+    }
+    // A single channel is the texture's own, or a gray picture.
+    if (picture.channels == 1) from = channels != 1 && from == 3 ? kOne : 0;
+    order |= from << (3 * host);
+  }
+  if (order == kIdentity) return picture.texture->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
+  for (const auto& [known, view] : picture.views) {
+    if (known == order) return view;
+  }
+  auto component = [&](uint32_t host) {
+    const uint32_t from = (order >> (3 * host)) & 7;
+    return from == kOne ? TEXTURE_COMPONENT_SWIZZLE_ONE : TEXTURE_COMPONENT_SWIZZLE(TEXTURE_COMPONENT_SWIZZLE_R + from);
+  };
+  TextureViewDesc desc;
+  desc.Name = "NativeXRenderer replacement, its channels reordered";
+  desc.ViewType = TEXTURE_VIEW_SHADER_RESOURCE;
+  desc.Swizzle = {component(0), component(1), component(2), component(3)};
+  RefCntAutoPtr<ITextureView> view;
+  picture.texture->CreateView(desc, &view);
+  return picture.views.emplace_back(order, std::move(view)).second;
+}
+
+void TextureReplacements::Queue(uint64_t hash, Entry& entry, bool first) {
+  entry.state = Entry::State::kQueued;
+  {
+    std::lock_guard lock(mutex_);
+    if (first) {
+      queue_.emplace_front(hash, entry.file);
+    } else {
+      queue_.emplace_back(hash, entry.file);
+    }
+  }
+  wake_.notify_one();
+}
+
+void TextureReplacements::Retire(Picture& picture, bool budgeted) {
+  if (!picture.texture) return;
+  if (budgeted) memory_ -= picture.bytes;
+  retired_.emplace_back(frame_, std::move(picture));
+  picture = {};
+}
+
+void TextureReplacements::TakeFiles(Files files) {
+  const bool first = entries_.empty();
+  size_t gone = 0, changed = 0;
+  for (auto it = entries_.begin(); it != entries_.end();) {
+    if (files.contains(it->first)) {
+      ++it;
+      continue;
+    }
+    if (++gone <= kFewChanges) {
+      REXLOG_INFO("[native_x_renderer] texture {:016X}: {} is gone, its own again", it->first,
+                  FileNameUtf8(it->second.file.path));
+    }
+    Retire(it->second.picture, true);
+    it = entries_.erase(it);
+  }
+  const bool few = files.size() <= kFew;
+  for (auto& [hash, file] : files) {
+    Entry& entry = entries_[hash];
+    if (entry.file == file) continue;
+    const bool drawn = entry.asked != 0;
+    entry.file = std::move(file);
+    entry.used = false;
+    if (drawn || few) {
+      Queue(hash, entry, drawn);
+    } else {
+      entry.state = Entry::State::kIdle;
+    }
+    if (!first && ++changed <= kFewChanges) {
+      REXLOG_INFO("[native_x_renderer] texture {:016X}: {} is new or changed", hash, FileNameUtf8(entry.file.path));
+    }
+  }
+  if (gone > kFewChanges || changed > kFewChanges) {
+    REXLOG_INFO("[native_x_renderer] texture images: {} gone, {} new or changed in all", gone, changed);
+  }
+}
+
+void TextureReplacements::TakeResult(Result result) {
+  auto it = entries_.find(result.hash);
+  if (it == entries_.end() || !(it->second.file == result.file)) {  // the file changed meanwhile
+    Retire(result.picture, true);
+    return;
+  }
+  Entry& entry = it->second;
+  if (result.no_room) {
+    entry.bytes = result.bytes;
+    const bool drawn = entry.asked && entry.asked + kUnusedFrames >= frame_;
+    entry.state = drawn ? Entry::State::kWaiting : Entry::State::kIdle;
+    if (drawn) waiting_.push_back(result.hash);
+    return;
+  }
+  Retire(entry.picture, true);
+  entry.picture = std::move(result.picture);
+  entry.state = Entry::State::kDone;
+  if (entry.picture.texture) ++loaded_;
+}
+
+// The images the game draws and the budget has no room for: those not drawn for a while make it, the longest ago first.
+void TextureReplacements::MakeRoom() {
+  std::erase_if(waiting_, [&](uint64_t hash) {
+    auto it = entries_.find(hash);
+    if (it == entries_.end() || it->second.state != Entry::State::kWaiting) return true;
+    if (it->second.asked + kUnusedFrames >= frame_) return false;
+    it->second.state = Entry::State::kIdle;
+    return true;
+  });
+  if (waiting_.empty()) return;
+  std::vector<std::pair<uint64_t, Entry*>> unused;
+  uint64_t used = memory_, could_free = 0;
+  for (auto& [hash, entry] : entries_) {
+    if (!entry.picture.texture || entry.asked + kUnusedFrames >= frame_) continue;
+    unused.emplace_back(entry.asked, &entry);
+    could_free += entry.picture.bytes;
+  }
+  std::sort(unused.begin(), unused.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+  size_t next = 0;
+  std::erase_if(waiting_, [&](uint64_t hash) {
+    Entry& entry = entries_.find(hash)->second;
+    if (used - could_free + entry.bytes > budget_) {
+      if (!full_logged_) {
+        REXLOG_WARN("[native_x_renderer] texture images: no room for {}, {} of {} MB hold images in use; the game's own textures "
+                    "are drawn instead of those left over (native_x_renderer_texture_memory_mb)",
+                    FileNameUtf8(entry.file.path), (used - could_free) >> 20, budget_ >> 20);
+      }
+      full_logged_ = true;
+      return false;
+    }
+    for (; used + entry.bytes > budget_; ++next) {
+      Entry& other = *unused[next].second;
+      used -= other.picture.bytes;
+      could_free -= other.picture.bytes;
+      Retire(other.picture, true);
+      other.state = Entry::State::kIdle;
+      ++given_up_;
+    }
+    used += entry.bytes;
+    Queue(hash, entry, true);
+    return true;
+  });
 }
 
 void TextureReplacements::BeginFrame() {
   ++frame_;
-  // Textures replaced 8 frames ago: no queued draw names them any more.
-  retired_.erase(std::remove_if(retired_.begin(), retired_.end(), [&](const auto& r) { return frame_ - r.first > 8; }),
-                 retired_.end());
+  std::erase_if(retired_, [&](const auto& r) { return frame_ - r.first > kQueuedFrames; });
   if (pending_.load(std::memory_order_acquire)) {
-    std::vector<std::pair<uint64_t, Decoded>> ready;
+    std::unique_ptr<Files> files;
+    std::vector<Result> results;
     {
       std::lock_guard lock(mutex_);
-      ready.swap(decoded_);
+      files = std::move(files_);
+      results.swap(results_);
       pending_ = false;
     }
-    for (auto& [hash, decoded] : ready) {
-      Replacement replacement;
-      if (!Make(hash, decoded, replacement)) continue;
-      REXLOG_INFO("[native_x_renderer] texture {:016X}: {} ready ({}x{}, {} levels)", hash, decoded.file, decoded.width,
-                  decoded.height, decoded.levels.size());
-      replacements_[hash] = std::move(replacement);
-    }
+    if (files) TakeFiles(std::move(*files));
+    for (Result& result : results) TakeResult(std::move(result));
+  } else if (loaded_ != logged_loaded_ && frame_ - logged_frame_ >= 600) {
+    REXLOG_INFO("[native_x_renderer] texture images: {} read since the start, {} of {} MB in use, {} given up, {} waiting for "
+                "room",
+                loaded_, memory_ >> 20, budget_ >> 20, given_up_, waiting_.size());
+    logged_loaded_ = loaded_;
+    logged_frame_ = frame_;
   }
-  // D177: the game's choices, when they or the decoded images changed.
+  if (!waiting_.empty() && frame_ % 30 == 0) MakeRoom();
+  ApplyChoices();
+}
+
+// D177: the game's choices, when they or the decoded images changed.
+void TextureReplacements::ApplyChoices() {
   Choices& choices = TheChoices();
   if (choices.version() == chosen_version_) return;
   uint64_t version;
   std::vector<Choices::Request> requests = choices.Requests(version);
   chosen_version_ = version;
+  copies_ = choices.Copies();
   for (const Choices::Request& request : requests) {
     auto it = chosen_.find(request.hash);
     if (request.wanted.image.empty()) {
       if (it != chosen_.end()) {
-        retired_.emplace_back(frame_, std::move(it->second.texture));
+        Retire(it->second.picture, false);
         chosen_.erase(it);
         REXLOG_INFO("[native_x_renderer] texture {:016X}: its own again", request.hash);
       }
@@ -360,44 +620,54 @@ void TextureReplacements::BeginFrame() {
         it->second.brightness == request.wanted.brightness) {
       continue;
     }
-    Replacement replacement;
+    Chosen now;
     // D183: a texture another hash already shows with this image and brightness is shared, not made again (a game
     // that gives one picture to several textures: GH Aerosmith's 14 highways).
     auto same = std::find_if(chosen_.begin(), chosen_.end(), [&](const auto& c) {
       return c.first != request.hash && c.second.image == request.wanted.image &&
-             c.second.brightness == request.wanted.brightness && c.second.texture;
+             c.second.brightness == request.wanted.brightness && c.second.picture.texture;
     });
     if (same != chosen_.end()) {
-      replacement.file = same->second.file;
-      replacement.texture = same->second.texture;
-      replacement.view = same->second.view;
-    } else if (!Make(request.hash, *request.decoded, replacement)) {
+      now.picture = same->second.picture;
+    } else if (!Make(*request.decoded, std::format("NativeXRenderer replacement {:016X}", request.hash).c_str(),
+                     now.picture)) {
       continue;
     }
-    replacement.image = request.wanted.image;
-    replacement.brightness = request.wanted.brightness;
+    now.image = request.wanted.image;
+    now.brightness = request.wanted.brightness;
     REXLOG_INFO("[native_x_renderer] texture {:016X}: now {} ({}x{}, brightness {:.2f})", request.hash,
                 request.decoded->file, request.decoded->width, request.decoded->height, request.decoded->brightness);
     if (it != chosen_.end()) {
-      retired_.emplace_back(frame_, std::move(it->second.texture));
-      it->second = std::move(replacement);
+      Retire(it->second.picture, false);
+      it->second = std::move(now);
     } else {
-      chosen_.emplace(request.hash, std::move(replacement));
+      chosen_.emplace(request.hash, std::move(now));
     }
   }
 }
 
-ITextureView* TextureReplacements::Find(uint64_t hash) {
+ITextureView* TextureReplacements::Find(uint64_t hash, uint32_t swizzle, uint32_t channels) {
   auto chosen = chosen_.find(hash);
-  if (chosen != chosen_.end()) return chosen->second.view;
-  if (replacements_.empty()) return nullptr;
-  auto it = replacements_.find(hash);
-  if (it == replacements_.end()) return nullptr;
-  if (!it->second.used) {
-    it->second.used = true;
-    REXLOG_INFO("[native_x_renderer] texture {:016X}: drawn with {}", hash, it->second.file);
+  if (chosen != chosen_.end()) return View(chosen->second.picture, swizzle, channels);
+  if (entries_.empty()) return nullptr;
+  auto it = entries_.find(hash);
+  if (it == entries_.end()) {
+    // D-next-9: the game's copy of a texture, by the original's image.
+    auto copy = copies_.find(hash);
+    if (copy != copies_.end()) it = entries_.find(copy->second);
   }
-  return it->second.view;
+  if (it == entries_.end()) return nullptr;
+  Entry& entry = it->second;
+  entry.asked = frame_;
+  if (!entry.picture.texture) {
+    if (entry.state == Entry::State::kIdle) Queue(it->first, entry, true);
+    return nullptr;
+  }
+  if (!entry.used) {
+    entry.used = true;
+    if (log_each_) REXLOG_INFO("[native_x_renderer] texture {:016X}: drawn with {}", hash, entry.picture.file);
+  }
+  return View(entry.picture, swizzle, channels);
 }
 
 }  // namespace native_x_renderer

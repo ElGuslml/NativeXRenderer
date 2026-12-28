@@ -344,7 +344,7 @@ bool WindowPixelSize(void* window, uint32_t& width, uint32_t& height) {
 #endif
 }
 
-// D-next-10: that size as the renderer starts. On Linux a window opened fullscreen (the SDK's property) has its display's: a
+// D-next-13: that size as the renderer starts. On Linux a window opened fullscreen (the SDK's property) has its display's: a
 // Wayland compositor places it as any other until its first frame is shown (a 942x1008 tile on Hyprland), and the render
 // scale (D37) is chosen before that, once.
 bool FirstWindowPixelSize(void* window, uint32_t& width, uint32_t& height) {
