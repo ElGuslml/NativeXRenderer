@@ -50,6 +50,11 @@
 #include "renderer.h"
 #include "settings.h"
 
+#ifdef __APPLE__
+#include <objc/message.h>
+#include <objc/runtime.h>
+#endif
+
 namespace native_x_renderer {
 
 namespace {
@@ -263,6 +268,17 @@ class NativeDriver final : public gpu::XenosGraphicsDriverBase, public rex::ui::
   std::string_view GetName() const override { return "native"; }
 
   rex::Result<void> SetSurface(const rex::NativeWindow& window) override {
+#ifdef __APPLE__
+    // The window's NSView, DiligentCore's handle of a macOS window: the delegate of the CAMetalLayer the SDK gives,
+    // which is the view that layer backs. The vsync worker has no monitor to follow here.
+    window_ = nullptr;
+    if (window.type == rex::NativeWindow::Type::kCocoa && window.layer) {
+      window_ = reinterpret_cast<void* (*)(void*, SEL)>(objc_msgSend)(window.layer, sel_registerName("delegate"));
+    }
+    if (!window_) {
+      return rex::Err(rex::ErrorCategory::kPlatform, "NativeXRenderer got no Metal view of the window");
+    }
+#else
     window_ = window.type == rex::NativeWindow::Type::kWin32 ? window.window : nullptr;
     if (!window_) {
       return rex::Err(rex::ErrorCategory::kPlatform, "NativeXRenderer draws into a Windows window only");
@@ -270,6 +286,7 @@ class NativeDriver final : public gpu::XenosGraphicsDriverBase, public rex::ui::
     // The base class's vsync worker asks this window for its monitor (gpu.vblank_follows_display); its own
     // SetSurface is not called, as it would create the SDK's presenter.
     window_handle_ = window_;
+#endif
     return rex::Ok();
   }
 

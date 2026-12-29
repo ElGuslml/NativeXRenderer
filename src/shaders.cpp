@@ -40,7 +40,7 @@ bool AnalyzeProtected(rg::Shader& shader, rex::string::StringBuffer& disassembly
     return false;
   }
 #else
-  shader.AnalyzeUcode(disassembly);
+  shader.AnalyzeUcode(disassembly, "");
   return true;
 #endif
 }

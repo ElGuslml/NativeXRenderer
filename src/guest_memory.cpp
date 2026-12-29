@@ -14,7 +14,11 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <sys/mman.h>
+#endif
 
 #include <xxhash.h>
 
@@ -32,6 +36,33 @@ constexpr uint32_t kWrittenAgainWithin = 16;
 constexpr uint32_t kWatchAgainAfter = 120;
 // The unwatched pages' copy is committed in blocks of this size (D110).
 constexpr uint32_t kCopyCommitSize = 0x10000;
+
+uint8_t* ReserveCopy(size_t size) {
+#ifdef _WIN32
+  return static_cast<uint8_t*>(VirtualAlloc(nullptr, size, MEM_RESERVE, PAGE_NOACCESS));
+#else
+  void* copy = mmap(nullptr, size, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+  return copy == MAP_FAILED ? nullptr : static_cast<uint8_t*>(copy);
+#endif
+}
+
+// A block of kCopyCommitSize bytes, a multiple of the host's page (4 KB, or 16 KB on Apple Silicon).
+bool CommitBlock(uint8_t* block) {
+#ifdef _WIN32
+  return VirtualAlloc(block, kCopyCommitSize, MEM_COMMIT, PAGE_READWRITE) != nullptr;
+#else
+  return mprotect(block, kCopyCommitSize, PROT_READ | PROT_WRITE) == 0;
+#endif
+}
+
+void ReleaseCopy(uint8_t* copy, size_t size) {
+  if (!copy) return;
+#ifdef _WIN32
+  VirtualFree(copy, 0, MEM_RELEASE);
+#else
+  munmap(copy, size);
+#endif
+}
 // D150: pages to check before the workers are woken, and pages each takes at a time.
 constexpr uint32_t kParallelChecks = 48;
 constexpr uint32_t kCheckChunk = 8;
@@ -40,7 +71,11 @@ constexpr uint32_t kCheckChunk = 8;
 CheckWorkers::CheckWorkers(uint32_t count) {
   for (uint32_t i = 0; i < count; ++i) {
     threads_.emplace_back([this, i] {
+#ifdef _WIN32
       SetThreadDescription(GetCurrentThread(), (L"NativeXRenderer memory checks " + std::to_wstring(i)).c_str());
+#else
+      static_cast<void>(i);
+#endif
       Work();
     });
   }
@@ -106,7 +141,7 @@ GuestMemory::~GuestMemory() {
   if (invalidation_watch_) UnregisterGlobalWatch(invalidation_watch_);
   stop_mapping_ = true;
   if (map_thread_.joinable()) map_thread_.join();
-  if (copy_) VirtualFree(copy_, 0, MEM_RELEASE);
+  ReleaseCopy(copy_, kBufferSize);
 }
 
 bool GuestMemory::Initialize() {
@@ -131,7 +166,7 @@ bool GuestMemory::Initialize() {
   invalidation_watch_ = RegisterGlobalWatch(CountInvalidation, this);
   if (GetSettings().map_guest_memory.Get()) MapAhead();
   // D110: address space only; the blocks the unwatched pages fall in are committed as they are first copied.
-  copy_ = static_cast<uint8_t*>(VirtualAlloc(nullptr, kBufferSize, MEM_RESERVE, PAGE_NOACCESS));
+  copy_ = ReserveCopy(kBufferSize);
   if (!copy_) {
     REXLOG_WARN("[native_x_renderer] could not reserve {} MB for the unwatched pages' copy: they are compared by hash",
                 kBufferSize >> 20);
@@ -149,6 +184,7 @@ bool GuestMemory::Initialize() {
 }
 
 void GuestMemory::MapAhead() {
+#ifdef _WIN32
   // The first read of a page through this view costs about 1.1 us (the system maps it there, though the game wrote
   // it through another view): GH5's venue textures, 37.6 MB uploaded in one frame, spent 10.9 ms on it. Read here
   // once, 64 KB at a time, with ReadProcessMemory: a page the SDK keeps without access (a range whose data comes
@@ -173,6 +209,7 @@ void GuestMemory::MapAhead() {
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(),
                 unreadable);
   });
+#endif  // Elsewhere not done: the pages are mapped as they are first read.
 }
 
 void GuestMemory::CountInvalidation(void* context, uint32_t address_first, uint32_t address_last,
@@ -316,10 +353,10 @@ bool GuestMemory::UnwatchedUnchanged(uint32_t page) const {
 bool GuestMemory::CommitCopy(uint32_t page) {
   const uint32_t block = (page << GetPageSizeLog2()) / kCopyCommitSize;
   if (copy_committed_[block]) return true;
-  if (!VirtualAlloc(copy_ + size_t(block) * kCopyCommitSize, kCopyCommitSize, MEM_COMMIT, PAGE_READWRITE)) {
+  if (!CommitBlock(copy_ + size_t(block) * kCopyCommitSize)) {
     REXLOG_WARN("[native_x_renderer] could not commit memory for the unwatched pages' copy: they are compared by hash "
                 "from now on");
-    VirtualFree(copy_, 0, MEM_RELEASE);
+    ReleaseCopy(copy_, kBufferSize);
     copy_ = nullptr;
     copy_committed_bytes_ = 0;
     compare_unwatched_ = false;

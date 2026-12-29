@@ -496,6 +496,8 @@ bool Device::Create(void* native_window, bool half_precision, uint32_t compile_t
   swap_chain_desc.BufferCount = 3;
 #ifdef _WIN32
   Win32NativeWindow window{static_cast<HWND>(native_window)};
+#elif defined(__APPLE__)
+  MacOSNativeWindow window{native_window};
 #else
   NativeWindow window{};
 #endif
