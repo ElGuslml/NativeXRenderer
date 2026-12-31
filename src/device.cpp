@@ -292,6 +292,47 @@ void LogMachine(VkPhysicalDevice physical) {
 #endif
 }
 
+// D-next-18: an executable that exports these two (the SDK's rexglue_optimus.cpp.in) asks for the discrete GPU of a
+// laptop that has two. Windows reads them when the swap chain is made, and with the request in place it presents what the
+// integrated GPU drew as if it came from the other one: more copies, some of them in csrss.exe. The values are cleared
+// once the device is known to be the integrated one; the exports stay for whoever plays with the other.
+// Returns whether the integrated GPU presents as itself.
+bool TakeBackDiscreteGpuRequest(const GraphicsAdapterInfo& adapter) {
+#ifdef _WIN32
+  if (adapter.Type != ADAPTER_TYPE_INTEGRATED || !GetSettings().integrated_present.Get()) return false;
+  // RivaTuner's overlay opens every GPU about once a second inside the present. The request keeps the discrete one
+  // awake; without it each of those calls may wait up to a quarter of a second for it. The layer is loaded wherever
+  // RivaTuner is installed, and the shared memory is there while it runs.
+  if (GetModuleHandleW(L"RTSSVkLayer64.dll")) {
+    if (HANDLE memory = OpenFileMappingW(FILE_MAP_READ, FALSE, L"RTSSSharedMemoryV2")) {
+      CloseHandle(memory);
+      REXLOG_WARN("[native_x_renderer] RivaTuner Statistics Server is running: {} goes on presenting through the "
+                  "discrete GPU's path, slower but without the stalls its overlay would cause. Close RivaTuner for more "
+                  "frames a second (D-next-18)",
+                  adapter.Description);
+      return false;
+    }
+  }
+  bool cleared = false;
+  for (const char* name : {"NvOptimusEnablement", "AmdPowerXpressRequestHighPerformance"}) {
+    // Both are 32-bit integers of the executable's own writable data.
+    auto* request = reinterpret_cast<uint32_t*>(GetProcAddress(GetModuleHandleW(nullptr), name));
+    if (!request || !*request) continue;
+    *request = 0;
+    cleared = true;
+  }
+  if (cleared) {
+    REXLOG_INFO("[native_x_renderer] {} is an integrated GPU: the executable's request for the discrete one taken back, "
+                "for Windows to present without its copies (D-next-18)",
+                adapter.Description);
+  }
+  return true;
+#else
+  (void)adapter;
+  return false;
+#endif
+}
+
 }  // namespace
 
 std::array<uint32_t, 5> Device::PipelineLibraryStats() const {
@@ -499,6 +540,7 @@ bool Device::Create(void* native_window, bool half_precision, uint32_t compile_t
 #else
   NativeWindow window{};
 #endif
+  integrated_present_ = TakeBackDiscreteGpuRequest(device_->GetAdapterInfo());
   factory->CreateSwapChainVk(device_, context_, swap_chain_desc, window, &swap_chain_);
   if (!swap_chain_) {
     REXLOG_ERROR("[native_x_renderer] could not create the swap chain on the game window");
@@ -658,7 +700,49 @@ bool Device::WindowCoversDisplay() {
 #endif
 }
 
+uint32_t Device::HiddenRows() const {
+  return taller_height_ && swap_chain_->GetDesc().Height == taller_height_ ? 1 : 0;
+}
+
+// D-next-18: without the request for the discrete GPU, Windows takes a window that covers its display exactly for one it
+// may show without composing it. On an Intel UHD 630 it tried again and again and each try held the next image for 60 to
+// 290 ms. A window one row taller is composed always; the row is below the display. Looked at every kCoverCheck presents,
+// so going to full screen later is followed too.
+void Device::KeepWindowTaller() {
+#ifdef _WIN32
+  if (!integrated_present_ || --taller_check_ > 0) return;
+  taller_check_ = kCoverCheck;
+  HWND hwnd = static_cast<HWND>(window_);
+  RECT window{};
+  MONITORINFO info{};
+  info.cbSize = sizeof(info);
+  if (!hwnd || !GetWindowRect(hwnd, &window) ||
+      !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &info)) {
+    return;
+  }
+  const RECT& display = info.rcMonitor;
+  if (window.left != display.left || window.top != display.top || window.right != display.right) {
+    taller_height_ = 0;
+    return;
+  }
+  const bool borderless = !(GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_THICKFRAME);
+  if (window.bottom != display.bottom || !borderless) {
+    if (window.bottom != display.bottom + 1) taller_height_ = 0;
+    return;
+  }
+  if (!taller_height_) {
+    REXLOG_INFO("[native_x_renderer] the window made a row taller than its display, for Windows not to try to show it "
+                "without composing it (D-next-18)");
+  }
+  taller_height_ = uint32_t(display.bottom - display.top) + 1;
+  // Asynchronous: the window belongs to another thread, which may be waiting for this one.
+  SetWindowPos(hwnd, nullptr, 0, 0, window.right - window.left, int(taller_height_),
+               SWP_NOMOVE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+#endif
+}
+
 void Device::ApplyPresentMode() {
+  KeepWindowTaller();
   std::string mode = force_vsync_ ? std::string("vsync") : GetSettings().present_mode.Get();
   // D182: V-Sync in a window that does not cover its display. Such a window is on a display plane, or composed by
   // Windows when something animates the desktop behind it (PresentMon: "Composed: Flip"); the compositor already shows

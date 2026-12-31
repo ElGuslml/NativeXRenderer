@@ -38,6 +38,7 @@
 #include "scale.h"
 #include "state.h"
 #include "textures.h"
+#include "texture_filter.h"
 
 namespace rex::gpu {
 class RegisterFile;
@@ -45,6 +46,10 @@ class RegisterFile;
 namespace rex::memory {
 class Memory;
 }  // namespace rex::memory
+
+namespace rex::gpu {
+class DrawExtentEstimator;
+}
 
 namespace native_x_renderer {
 
@@ -91,8 +96,18 @@ class DrawPath {
   // of the surfaces the device has bound (RT0-3, then depth), null where none. `tiled`: inside
   // BeginTiling/EndTiling, where the per-tile window registers are not in the tracker; the draw covers every tile
   // once, the targets being of their size (D60).
-  void Draw(const StateTracker::Program& vertex_program, const StateTracker::Program& pixel_program,
+  // Whether it was drawn: not while a shader is translated or the pipeline compiles, nor with nothing to draw.
+  bool Draw(const StateTracker::Program& vertex_program, const StateTracker::Program& pixel_program,
             std::span<const Copy> copies, const std::array<HostTarget*, 5>& targets, bool tiled);
+  // D-next-13: whether the draw in the registers replaces every pixel of `target`, its only color target, with all its
+  // components: one triangle, rectangle or quad over all of it, its vertex shader run on the CPU for its three or four
+  // vertices (the SDK's DrawExtentEstimator), with no blending, no discarded pixels and no depth or stencil test
+  // (`depth_bound`: a depth surface is bound). False when that is not certain.
+  bool Overwrites(const StateTracker::Program& vertex_program, const StateTracker::Program& pixel_program,
+                  std::span<const Copy> copies, const HostTarget& target, bool depth_bound);
+  // D-next-14: right after Overwrites() said yes of a draw with a pixel shader the profile says is `filter`: the pass
+  // that gives the same picture with fewer reads. False if what the draw reads or writes is not as that needs it.
+  bool FilterPass(const FilterShader& filter, const HostTarget& target, TextureFilter::Pass& pass);
 
   // Uploads ahead (D98): a draw whose own requests copied (ending the render pass) calls `callback` before it
   // draws, which looks at the draws queued behind it: AddDrawRanges adds the guest memory ranges a draw reads as
@@ -420,6 +435,7 @@ class DrawPath {
     rex::gpu::SPIRVShader* shader = nullptr;
   };
   std::array<ShaderEntry, 256> shader_entries_{};
+  std::unique_ptr<rex::gpu::DrawExtentEstimator> extent_estimator_;  // D-next-13
   void (*upload_ahead_)() = nullptr;  // D98
   struct HostShaderEntry {
     const rex::gpu::SPIRVShader* shader = nullptr;

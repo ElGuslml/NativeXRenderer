@@ -149,6 +149,10 @@ Its offset, and the order of the dirty masks, change between XDK versions: read 
       blended by its alpha: the format's alpha has 2 bits, which D50 keeps at the resolve as the console's EDRAM does.
       Soft edges and drop shadows come out as hard, light halos (POTCAWE's journal page); where the same art drawn into
       an 8-bit target looks right, `Profile::float_7e3_full_alpha` keeps the host's precision (D137).
+- [ ] On a slow GPU the post-processing's blurs add up: `Profile::filter_shaders` names those that only sum reads of one
+      texture (D-next-14). Read the shader's microcode for the constants with the offsets and the weights; the log's
+      D-next-14 line says how many draws were taken and how many were left to the game's shader. If the scene's surface is
+      2_10_10_10, `Profile::resolve_2_10_10_10_as_8_8_8_8` spares its copy, unless the game reads that alpha.
 - [ ] Performance A/B against the Xenos path at the same spots, at 30 FPS for GPU load. Give both paths the
       same resolution on the command line: the game's options file may hold a render scale for the Xenos path
       (Kameo's first comparison had the Xenos path at 3× without noticing). Kameo's series (three outputs, both

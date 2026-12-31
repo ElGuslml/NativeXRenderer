@@ -5,6 +5,7 @@
 #include "settings.h"
 
 #include "device.h"
+#include "internal.h"
 #include "pipelines.h"
 #include "spirv_patch.h"
 #include "storage.h"
@@ -96,6 +97,9 @@ bool ShaderCache::Initialize(IRenderDevice* device, const RenderScale& scale, bo
 }
 
 void ShaderCache::ConfigureScale(rg::SPIRVShaderTranslator& translator) const {
+  // The SDK's gpu.xenos.fast_pixel_shaders, for every translator this cache makes.
+  const rg::XenosSettings* settings = internal::Guest().settings;
+  translator.SetFastPixelShaders(settings && settings->fast_pixel_shaders.Get());
   if (scale_in_constants_) {
     // Read from the system constants (the SDK's recomp change 73, D128): the translation is the same at every scale.
     translator.SetDynamicResolutionScale(true);
@@ -185,6 +189,11 @@ const std::vector<std::pair<uint32_t, uint32_t>>& ShaderCache::SpecializedRanges
        uint32_t(offsetof(Constants, texture_swizzled_signs) + sizeof(Constants::texture_swizzled_signs))},
       {uint32_t(offsetof(Constants, texture_swizzles)),
        uint32_t(offsetof(Constants, texture_swizzles) + sizeof(Constants::texture_swizzles))},
+      // D-next-15: the textures whose results are scaled, and the targets' exponent bias (1 in most draws).
+      {uint32_t(offsetof(Constants, color_exp_bias)),
+       uint32_t(offsetof(Constants, color_exp_bias) + sizeof(Constants::color_exp_bias))},
+      {uint32_t(offsetof(Constants, texture_results_scaled)),
+       uint32_t(offsetof(Constants, texture_results_scaled) + sizeof(Constants::texture_results_scaled))},
   };
   return ranges;
 }

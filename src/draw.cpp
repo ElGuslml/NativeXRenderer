@@ -21,6 +21,7 @@
 #include <rex/types.h>
 #include <rex/xenos/register.h>
 #include <rex/xenos/register.h>
+#include "gpu/xenos/draw_extent_estimator.h"
 #include "gpu/xenos/draw_state.h"
 #include <rex/logging/log_category.h>
 
@@ -31,6 +32,7 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <optional>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -541,7 +543,123 @@ void DrawPath::EndAheadWindow() {
   if (memory_) memory_->EndWindow();
 }
 
-void DrawPath::Draw(const StateTracker::Program& vertex_program, const StateTracker::Program& pixel_program,
+bool DrawPath::Overwrites(const StateTracker::Program& vertex_program, const StateTracker::Program& pixel_program,
+                          std::span<const Copy> copies, const HostTarget& target, bool depth_bound) {
+  // At another scale than 1 the host has pixels the guest's edges do not reach (D-next-11).
+  if (target.depth || target.samples != 1 || target.scale.x != 1.0f || target.scale.y != 1.0f) return false;
+  const rg::RegisterFile& regs = *registers_;
+  const uint32_t count = regs.Get<reg::VGT_DRAW_INITIATOR>().num_indices;
+  if ((count != 3 && count != 4) || regs.Get<reg::RB_MODECONTROL>().edram_mode != xenos::EDRAMMode::kColorDepth) {
+    return false;
+  }
+  const auto blend = regs.Get<reg::RB_BLENDCONTROL>(reg::RB_BLENDCONTROL::kRTRegisterIndices[0]);
+  if (blend.color_srcblend != xenos::BlendFactor::kOne || blend.color_destblend != xenos::BlendFactor::kZero ||
+      blend.color_comb_fcn != xenos::BlendOp::kAdd || blend.alpha_srcblend != xenos::BlendFactor::kOne ||
+      blend.alpha_destblend != xenos::BlendFactor::kZero || blend.alpha_comb_fcn != xenos::BlendOp::kAdd ||
+      DoesCoverageDependOnAlpha(regs.Get<reg::RB_COLORCONTROL>())) {
+    return false;
+  }
+  const auto depth_control = draw_util::GetNormalizedDepthControl(regs);
+  if (depth_bound && (depth_control.z_enable || depth_control.stencil_enable)) return false;
+  if (vertex_program.ucode.empty() || pixel_program.ucode.empty()) return false;
+  const rg::SPIRVShader* vertex_shader = FindShader(xenos::ShaderType::kVertex, vertex_program, nullptr);
+  const rg::SPIRVShader* pixel_shader = FindShader(xenos::ShaderType::kPixel, pixel_program, nullptr);
+  if (!vertex_shader || !pixel_shader || pixel_shader->DoesKillPixels() ||
+      (draw_util::GetNormalizedColorMask(regs, pixel_shader->GetWritesColorTargets()) & 0xF) != 0xF) {
+    return false;
+  }
+  // The vertices are read from the guest's memory, which the game may have reused since an inline draw: only while it
+  // holds what it did (checked again after, for a write in between).
+  auto unchanged = [&copies] {
+    return std::all_of(copies.begin(), copies.end(), [](const Copy& copy) {
+      return copy.data && !std::memcmp(internal::PhysicalPointer(copy.address & 0x1FFFFFFF), copy.data, copy.size);
+    });
+  };
+  const internal::GuestContext& guest = internal::Guest();
+  if (!guest.memory || !guest.settings || !unchanged()) return false;
+  if (!extent_estimator_) {
+    extent_estimator_ = std::make_unique<rg::DrawExtentEstimator>(*registers_, *guest.settings, *guest.memory);
+  }
+  rg::DrawExtentEstimator::CoverageRectangle covered{};
+  std::optional<float> constant_z;
+  return extent_estimator_->GetCoverageRectangle(*vertex_shader, target.guest_width, target.guest_height, covered,
+                                                 constant_z, true) &&
+         covered.x == 0 && covered.y == 0 && covered.width >= target.guest_width &&
+         covered.height >= target.guest_height && unchanged();
+}
+
+bool DrawPath::FilterPass(const FilterShader& filter, const HostTarget& target, TextureFilter::Pass& pass) {
+  const rg::RegisterFile& regs = *registers_;
+  const auto color_info = regs.Get<reg::RB_COLOR_INFO>(reg::RB_COLOR_INFO::kRTRegisterIndices[0]);
+  if (color_info.color_format != xenos::ColorRenderTargetFormat::k_8_8_8_8 || color_info.color_exp_bias) return false;
+  // The texture: one a resolve wrote, of the size the fetch says, at scale 1, read as plain colors, clamped.
+  const xenos::TextureFetch fetch = regs.GetTextureFetch(filter.fetch_constant);
+  if (fetch.type != xenos::FetchConstantType::kTexture || fetch.dimension != xenos::DataDimension::k2DOrStacked ||
+      fetch.stacked || fetch.clamp_x != xenos::ClampMode::kClampToEdge ||
+      fetch.clamp_y != xenos::ClampMode::kClampToEdge || fetch.num_format || fetch.exp_adjust ||
+      fetch.mag_filter != fetch.min_filter || fetch.mag_filter > xenos::TextureFilter::kLinear) {
+    return false;
+  }
+  const ResolvedTexture* texture = textures_->Resolved(fetch);
+  if (!texture || !texture->srv || texture->shadow || texture->reduced || texture->width != texture->guest_width ||
+      texture->height != texture->guest_height || texture->guest_width != fetch.size_2d.width + 1 ||
+      texture->guest_height != fetch.size_2d.height + 1 ||
+      (texture->format != TEX_FORMAT_RGBA8_UNORM && texture->format != TEX_FORMAT_RGB10A2_UNORM) ||
+      texture->texture == target.texture) {
+    return false;
+  }
+  uint32_t swizzle = 0;
+  uint8_t signs = 0;
+  textures_->HostSwizzle(filter.fetch_constant, fetch, swizzle, signs);
+  if (signs || (swizzle & 0b100100100100)) return false;
+  // Its coordinates: 0 to 1 across the target, so that a pixel's place in the texture is known.
+  double coordinates[4];
+  if (!extent_estimator_ || !extent_estimator_->GetCoverageCoordinates(0, coordinates) ||
+      std::abs(coordinates[0]) > 1e-6 || std::abs(coordinates[1] * target.guest_width - 1.0) > 1e-6 ||
+      std::abs(coordinates[2]) > 1e-6 || std::abs(coordinates[3] * target.guest_height - 1.0) > 1e-6) {
+    return false;
+  }
+  // The game's reads, and as few as they take.
+  constexpr uint32_t kMostTaps = 32;
+  if (!filter.taps || filter.taps > kMostTaps || filter.offset_constant + filter.taps > 256 ||
+      filter.weight_constant + (filter.offset_constant ? filter.taps : 1) > 256) {
+    return false;
+  }
+  const float* constants = reinterpret_cast<const float*>(&regs.values[rg::XE_GPU_REG_SHADER_CONSTANT_256_X]);
+  std::array<FilterTap, kMostTaps> taps;
+  uint32_t count = 0;
+  if (filter.offset_constant) {
+    for (; count < filter.taps; ++count) {
+      const float* offset = constants + 4 * (filter.offset_constant + count);
+      const float* weight = constants + 4 * (filter.weight_constant + count);
+      if (weight[1] != weight[0] || weight[2] != weight[0] || weight[3] != weight[0]) return false;
+      taps[count] = {double(offset[0]) * texture->width, double(offset[1]) * texture->height, weight[0]};
+    }
+  } else {
+    const float* factors = constants + 4 * filter.weight_constant;
+    const double weight = filter.weight_xy ? double(factors[0]) * factors[1] : factors[0];
+    for (; count < 4; ++count) taps[count] = {count & 1 ? 0.5 : -0.5, count & 2 ? 0.5 : -0.5, weight};
+  }
+  const bool linear = fetch.mag_filter == xenos::TextureFilter::kLinear;
+  const FilterAxis x{double(texture->width) / target.guest_width, linear};
+  const FilterAxis y{double(texture->height) / target.guest_height, linear};
+  const std::vector<FilterTap> merged = MergeFilterTaps(std::span(taps.data(), count), x, y);
+  if (merged.empty() || merged.size() > TextureFilter::kMaxTaps) return false;
+  pass = {};
+  pass.source = texture->srv;
+  pass.width = texture->width;
+  pass.height = texture->height;
+  std::copy(merged.begin(), merged.end(), pass.taps.begin());
+  pass.tap_count = uint32_t(merged.size());
+  pass.nearest_x = x.nearest();
+  pass.nearest_y = y.nearest();
+  pass.swizzle = swizzle;
+  pass.alpha_zero = filter.alpha_zero;
+  resolved_->MarkUsed(const_cast<ResolvedTexture*>(texture));
+  return true;
+}
+
+bool DrawPath::Draw(const StateTracker::Program& vertex_program, const StateTracker::Program& pixel_program,
                     std::span<const Copy> copies, const std::array<HostTarget*, 5>& targets, bool tiled) {
   struct ClearRequestedAhead {
     bool& requested;
@@ -560,9 +678,9 @@ void DrawPath::Draw(const StateTracker::Program& vertex_program, const StateTrac
     overrides.Set(rg::XE_GPU_REG_PA_SC_WINDOW_SCISSOR_TL, regs[rg::XE_GPU_REG_PA_SC_WINDOW_SCISSOR_TL] & 0x80000000u);
     overrides.Set(rg::XE_GPU_REG_PA_SC_WINDOW_SCISSOR_BR, 0x2000u | (0x2000u << 16));
   }
-  if (DrawInternal(vertex_program, pixel_program, copies, targets, tiled)) {
-    ++stats_.drawn;
-  }
+  if (!DrawInternal(vertex_program, pixel_program, copies, targets, tiled)) return false;
+  ++stats_.drawn;
+  return true;
 }
 
 bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const StateTracker::Program& pixel_program,
@@ -1698,9 +1816,10 @@ IPipelineState* DrawPath::ChoosePipeline(Pipeline& pipeline, const PipelineState
     constexpr uint32_t kScaled = offsetof(Constants, textures_resolution_scaled) / 4;
     constexpr uint32_t kSigns = offsetof(Constants, texture_swizzled_signs) / 4;
     constexpr uint32_t kSwizzles = offsetof(Constants, texture_swizzles) / 4;
+    constexpr uint32_t kResultsScaled = offsetof(Constants, texture_results_scaled) / 4;  // D-next-15
     for (uint32_t word : *words) {
-      uint32_t mask = UINT32_MAX;  // the flags: whole
-      if (word == kScaled) {
+      uint32_t mask = UINT32_MAX;  // the flags and the color exponent bias: whole
+      if (word == kScaled || word == kResultsScaled) {
         mask = used;
       } else if (word >= kSigns && word < kSigns + std::size(Constants{}.texture_swizzled_signs)) {
         mask = 0;
@@ -1862,6 +1981,8 @@ void DrawPath::FillSystemConstants(const DrawContext& draw) {
     uint32_t& swizzle_word = c.texture_swizzles[index >> 1];
     uint32_t swizzle_shift = 12 * (index & 1);
     swizzle_word = (swizzle_word & ~(0xFFFu << swizzle_shift)) | (swizzle << swizzle_shift);
+    // For the SDK's fast pixel shaders (D-next-15): the texel size, the LOD bias and the exponent, computed here once.
+    c.SetTextureFetchValues(index, regs.GetTextureFetch(index));
   }
   // Resolve results are at the render scale: the shaders revert it in texel offsets and weights (D37). Not the
   // native ones, at scale 1 (D127).

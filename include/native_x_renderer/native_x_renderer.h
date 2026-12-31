@@ -141,6 +141,22 @@ struct OverlayDraw {
   bool matched;
 };
 
+// A pixel shader of the game's that only filters one texture: a blur, or a copy to a smaller size. It adds up `taps`
+// reads of the texture at interpolator 0's x and y plus an offset, each times a weight, and writes the sum
+// (Profile::filter_shaders). Its fetches must take the fetch constant's filter and read normalized coordinates.
+struct FilterShader {
+  uint64_t pixel_shader = 0;    // the hash of its microcode, as the trace prints it
+  uint32_t fetch_constant = 0;
+  uint32_t taps = 0;
+  // The first of its float constants with each read's offset (x, y, in texture coordinates) and with each one's weight
+  // (the same in the four components). offset_constant 0: four reads half a texel away in each diagonal, all with
+  // the weight constant's x, or with weight_xy its x times its y.
+  uint32_t offset_constant = 0;
+  uint32_t weight_constant = 0;
+  bool weight_xy = false;
+  bool alpha_zero = false;      // it writes 0 in the alpha
+};
+
 struct Profile {
   const char* game = "";
   const char* xdk_version = "";  // as read from the XEX (for example "2.0.5426")
@@ -235,6 +251,13 @@ struct Profile {
   // looked worse for those 2 bits (POTCAWE's journal page: the text's soft shadow came out as a hard light halo, D137;
   // the cvar native_x_renderer_float_7e3_full_alpha turns it off).
   bool float_7e3_full_alpha = false;
+  // The textures the game resolves its 2_10_10_10 surfaces into are RGBA8 on the host, as those surfaces are, so that
+  // such a resolve can give its image instead of copying it (D-next-13). The colors are the surface's own; the alpha
+  // keeps 8 bits, where the guest's format has 2: for a game that does not read that alpha as 4 steps.
+  bool resolve_2_10_10_10_as_8_8_8_8 = false;
+  // The game's blurs and reductions, which the library then does itself with fewer reads of the texture, for the same
+  // sum, where a draw covers all of its target (D-next-14).
+  std::array<FilterShader, 8> filter_shaders{};
   // The game reads each occlusion query with Query GetData a frame or more after issuing it, and gives its query
   // objects to different things from use to use (The Beatles: Rock Band's flares: a ring of 256 query ids, a new one
   // per test, each read in the next frame). The latest count for a query's address (D32) is then another thing's, and

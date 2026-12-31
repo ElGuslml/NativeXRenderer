@@ -140,6 +140,7 @@ add_library(native_x_renderer STATIC
     src/pipeline_crash.cpp
     src/targets.cpp
     src/blit.cpp
+    src/texture_filter.cpp
     src/overlay.cpp
     src/aa.cpp
     src/ao.cpp

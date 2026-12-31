@@ -97,6 +97,7 @@ constexpr uint32_t kSteadyPassFrames = 16;
 constexpr uint32_t kSteadyPassGap = 4;
 ResolvedTextures g_resolved;
 Blitter g_blit;
+TextureFilter g_filter;  // D-next-14
 // The SDK's dialogs over the presented frame (D75). Never destroyed: the runtime's ImGuiDrawer keeps a pointer.
 Overlay& g_overlay = *new Overlay;
 DisplayGamma g_gamma;  // the guest's display gamma ramp, applied when presenting (D36)
@@ -252,6 +253,24 @@ bool g_below_guest = false;
 constexpr double kLowestScale = 0.25;
 // D137: resolves of 2_10_10_10_FLOAT targets keep their alpha at the host's precision (Profile::float_7e3_full_alpha).
 bool g_float_7e3_full_alpha = false;
+// D-next-13 (native_x_renderer_exchange_resolves): a resolve of a whole target gives its image to the destination, and a
+// resolve's clears wait (HostTarget::content, pending_clear). Off with what reads the main view's targets at other times.
+bool g_exchange_resolves = false;
+// Since the stats line: images given, resolves that found their target's image in the destination already (the other
+// tiles of a tiled pass), images copied back, clears that waited, and those done in the end.
+struct {
+  uint32_t given = 0, held = 0, returned = 0, clears = 0, cleared = 0;
+} g_exchanges;
+constexpr uint32_t kCopiesAfterReturn = 120;  // frames
+// D-next-14 (native_x_renderer_fast_filters): the profile's filter shaders done by the library. Since the stats line: the
+// draws done so, the reads of the game's shaders in them and those made, and the draws left to the game's shader.
+bool g_fast_filters = false;
+// D-next-17 (native_x_renderer_submit_before_wait), and how long the frames lately waited for an image of the window.
+bool g_submit_before_wait = false;
+double g_recent_image_wait_ms = 0.0;
+struct {
+  uint32_t passes = 0, game_taps = 0, taps = 0, left = 0;
+} g_filter_stats;
 bool g_scene_view = false;
 std::array<float, 16> g_scene_view_projection{};
 HostTarget* g_scene_color = nullptr;
@@ -379,23 +398,30 @@ class FrameTimer {
  public:
   void Initialize(IRenderDevice* device) {
     if (device->GetDeviceInfo().Features.DurationQueries != DEVICE_FEATURE_STATE_ENABLED) return;
-    for (auto& query : queries_) {
-      QueryDesc desc;
-      desc.Name = "NativeXRenderer frame time";
-      desc.Type = QUERY_TYPE_DURATION;
-      device->CreateQuery(desc, &query);
-      if (!query) return;
+    for (auto& parts : queries_) {
+      for (auto& query : parts) {
+        QueryDesc desc;
+        desc.Name = "NativeXRenderer frame time";
+        desc.Type = QUERY_TYPE_DURATION;
+        device->CreateQuery(desc, &query);
+        if (!query) return;
+      }
     }
     enabled_ = true;
   }
   void Begin(IDeviceContext* context) {
     if (!enabled_) return;
     if (pending_[index_]) {
-      QueryDataDuration data;
       // Begin and End may run on the record thread (D154), Take on the renderer's.
       std::lock_guard<std::mutex> lock(mutex_);
-      if (queries_[index_]->GetData(&data, sizeof(data), true) && data.Frequency) {
-        double ms = double(data.Duration) * 1000.0 / double(data.Frequency);
+      double ms = 0.0;
+      bool read = true;
+      for (uint32_t part = 0; part < pending_[index_]; ++part) {
+        QueryDataDuration data;
+        read = queries_[index_][part]->GetData(&data, sizeof(data), true) && data.Frequency && read;
+        if (read) ms += double(data.Duration) * 1000.0 / double(data.Frequency);
+      }
+      if (read) {
         total_ms_ += ms;
         max_ms_ = std::max(max_ms_, ms);
         ++frames_;
@@ -403,15 +429,27 @@ class FrameTimer {
       } else {
         ++late_;
       }
-      pending_[index_] = false;
+      pending_[index_] = 0;
     }
-    context->BeginQuery(queries_[index_]);
+    context->BeginQuery(queries_[index_][0]);
     active_ = true;
+  }
+  // Around a wait in the middle of the frame, once at most (D-next-17): what the GPU does not work is not counted.
+  void Pause(IDeviceContext* context) {
+    if (active_ && !paused_ && !pending_[index_]) {
+      context->EndQuery(queries_[index_][0]);
+      pending_[index_] = 1;
+      paused_ = true;
+    }
+  }
+  void Resume(IDeviceContext* context) {
+    if (paused_) context->BeginQuery(queries_[index_][1]);
+    paused_ = false;
   }
   void End(IDeviceContext* context) {
     if (!active_) return;
-    context->EndQuery(queries_[index_]);
-    pending_[index_] = true;
+    context->EndQuery(queries_[index_][pending_[index_]]);
+    ++pending_[index_];
     index_ = (index_ + 1) % kQueries;
     active_ = false;
   }
@@ -435,10 +473,10 @@ class FrameTimer {
 
  private:
   static constexpr uint32_t kQueries = 32;
-  std::array<RefCntAutoPtr<IQuery>, kQueries> queries_;
-  std::array<bool, kQueries> pending_{};
+  std::array<std::array<RefCntAutoPtr<IQuery>, 2>, kQueries> queries_;
+  std::array<uint8_t, kQueries> pending_{};  // the parts of a frame's time ended and not read yet
   uint32_t index_ = 0;
-  bool enabled_ = false, active_ = false;
+  bool enabled_ = false, active_ = false, paused_ = false;
   double total_ms_ = 0, max_ms_ = 0, recent_ms_ = 0;
   uint32_t frames_ = 0, late_ = 0;
   std::mutex mutex_;
@@ -728,6 +766,7 @@ class PassScope {
 struct Pacing {
   using Clock = std::chrono::steady_clock;
   double renderer_ms = 0, wait_ms = 0, max_wait_ms = 0, interval_ms = 0, max_interval_ms = 0;
+  double image_wait_ms = 0;  // for an image of the window (D-next-17); part of renderer_ms without the record thread
   uint64_t renderer_ticks = 0;  // RendererTime's, added to renderer_ms for the log (D139)
   uint32_t frames = 0;
   Clock::time_point last_present{};
@@ -1044,6 +1083,7 @@ void UploadAhead() {
 }
 
 Blitter::Rect HostRect(const RenderScale& scale, const Blitter::Rect& r);
+void MakeCurrent(HostTarget* target);
 
 // D113: a draw into a k_8_8_8_8 color surface at a depth surface's EDRAM base wrote 32-bit words where the depth
 // surface's are, which on the console it then holds as its depth: Guitar Hero 5 restores the last frame's depth so,
@@ -1061,6 +1101,8 @@ void CarryColorIntoDepth(const GuestSurface& surface, HostTarget* depth) {
                               : Kind::kRender;
   HostTarget* color = g_targets.FindColorOverDepth(surface, kind, depth->written);
   if (!color) return;
+  MakeCurrent(color);
+  MakeCurrent(depth);
   Blitter::Rect r{0, 0, std::min(color->guest_width, depth->guest_width),
                   std::min(color->guest_height, depth->guest_height)};
   ResolvedTexture* words = color->words_from ? g_resolved.FindNewest(color->words_from) : nullptr;
@@ -1145,6 +1187,42 @@ void ExecuteDraw(const Command& c) {
   std::array<HostTarget*, 5> targets;
   HostTarget* first_target = nullptr;
   for (uint32_t i = 0; i < 5; ++i) targets[i] = TargetFor(Tiled(c.surfaces[i]), BindingOf(c));
+  std::array<DrawPath::Copy, 2> copies;
+  for (uint32_t i = 0; i < c.copy_count; ++i) {
+    copies[i] = {c.copies[i].address, c.data.data() + c.copies[i].offset, c.copies[i].size};
+  }
+  const StateTracker::Program& vertex_program = c.programs[0] ? *c.programs[0] : StateTracker::kNoProgram;
+  const StateTracker::Program& pixel_program = c.programs[1] ? *c.programs[1] : StateTracker::kNoProgram;
+  // D-next-13: what the targets hold brought into their images, but for a draw that replaces all of it. D-next-14: such a
+  // draw with one of the profile's filter shaders is done by the library.
+  bool overwrites = false;
+  TextureFilter::Pass filter_pass;
+  if (targets[0] && !targets[1] && !targets[2] && !targets[3] && !g_tiling) {
+    const FilterShader* filter = nullptr;
+    if (g_fast_filters && c.programs[1]) {
+      for (const FilterShader& shader : g_profile->filter_shaders) {
+        if (shader.pixel_shader && shader.pixel_shader == pixel_program.hash) filter = &shader;
+      }
+    }
+    if (filter || !targets[0]->current()) {
+      overwrites = g_draw->Overwrites(vertex_program, pixel_program, std::span(copies.data(), c.copy_count),
+                                      *targets[0], targets[4] != nullptr);
+    }
+    if (filter) {
+      if (overwrites && g_draw->FilterPass(*filter, *targets[0], filter_pass) &&
+          g_filter.Prepare(filter_pass, targets[0]->format)) {
+        ++g_filter_stats.passes;
+        g_filter_stats.game_taps += filter->taps;
+        g_filter_stats.taps += filter_pass.tap_count;
+      } else {
+        filter_pass.pipeline = nullptr;
+        ++g_filter_stats.left;
+      }
+    }
+  }
+  for (uint32_t i = 0; i < 5; ++i) {
+    if (targets[i] && !targets[i]->current() && !(i == 0 && overwrites)) MakeCurrent(targets[i]);
+  }
   if (targets[4]) CarryColorIntoDepth(Tiled(c.surfaces[4]), targets[4]);
   for (uint32_t i = 0; i < 5; ++i) {
     if (targets[i]) targets[i]->written = ++g_target_writes;
@@ -1198,10 +1276,6 @@ void ExecuteDraw(const Command& c) {
   g_draw->SetCameraVote(g_camera_vote || ((g_spatial || g_ao || g_view_lod_bias != 0.0f) && g_auto_views));
   g_draw->SetViewLodBias(scene ? g_view_lod_bias : 0.0f);
   g_draw->SetViewCameraWanted(g_ao && g_auto_views);
-  std::array<DrawPath::Copy, 2> copies;
-  for (uint32_t i = 0; i < c.copy_count; ++i) {
-    copies[i] = {c.copies[i].address, c.data.data() + c.copies[i].offset, c.copies[i].size};
-  }
   g_draw->TakePackedRead();
   // D188: before the view's first translucent draw into it, and the first after solid ones, its surfaces copied for the
   // ambient occlusion (each keeps its color from before any translucent draw over it). D-next: with
@@ -1264,9 +1338,18 @@ void ExecuteDraw(const Command& c) {
                               index - g_ahead_first < g_ahead_requested.size() &&
                               g_ahead_requested[index - g_ahead_first]);
   }
-  g_draw->Draw(c.programs[0] ? *c.programs[0] : StateTracker::kNoProgram,
-               c.programs[1] ? *c.programs[1] : StateTracker::kNoProgram, std::span(copies.data(), c.copy_count),
-               targets, g_tiling);
+  bool drawn = true;
+  if (filter_pass.pipeline) {
+    Record([pass = filter_pass, view = targets[0]->view, width = targets[0]->width,
+            height = targets[0]->height](IDeviceContext* context) { g_filter.Draw(context, pass, view, width, height); });
+    g_draw->TargetsChanged();
+  } else {
+    drawn = g_draw->Draw(vertex_program, pixel_program, std::span(copies.data(), c.copy_count), targets, g_tiling);
+  }
+  if (drawn && overwrites) {
+    targets[0]->content.Release();
+    targets[0]->pending_clear.on = false;
+  }
   if (g_ao_surfaces_copied && g_scene_view && targets[0] == g_scene_color && g_draw->last_depth_write()) {
     g_ao_solid_since_copy = true;  // D188: the next translucent draw copies again
     if (g_ao_at_copy) g_ao_solid_since_at_copy = true;  // D-next-2: the view's end applies it where the depth changed
@@ -1389,11 +1472,77 @@ bool FillableTarget(const HostTarget& target) {
   return false;
 }
 
+// D-next-13: brings what a target holds into its image: copied back from the texture a resolve gave the image to, then
+// the clear that waited. Before anything reads the target, or draws or clears only a part of it.
+void ClearColorRect(HostTarget* target, Blitter::Rect r, const float color[4]);
+void ClearDepthStencilRect(HostTarget* target, Blitter::Rect r, bool depth, float z, bool stencil, uint8_t s);
+void MakeCurrent(HostTarget* target) {
+  if (!target || target->current()) return;
+  PassScope pass(PassTimer::kResolve);
+  if (target->content) {
+    const Blitter::Rect all{0, 0, target->width, target->height};
+    Record([content = target->content, all, view = target->view](IDeviceContext* context) {
+      g_blit.Copy(context, content, Blitter::Source::kColor, all, view, all);
+    });
+    target->content.Release();
+    target->copies_until = g_frames_presented + kCopiesAfterReturn;
+    ++g_exchanges.returned;
+    if (g_draw) g_draw->TargetsChanged();
+  }
+  if (const HostTarget::PendingClear clear = std::exchange(target->pending_clear, {}); clear.on) {
+    // The clear was written when the game asked for it: the order of the writes (D95, D113) stays.
+    const uint64_t written = target->written;
+    const Blitter::Rect r{clear.x, clear.y, clear.width, clear.height};
+    if (target->depth) {
+      ClearDepthStencilRect(target, r, true, clear.z, true, clear.stencil);
+    } else {
+      ClearColorRect(target, r, clear.color.data());
+    }
+    target->written = written;
+    ++g_exchanges.cleared;
+  }
+}
+
+// D-next-13: a resolve's clear of a target's rectangle (guest pixels), of its color or of its depth and stencil, left for
+// MakeCurrent. The clears of a tiled pass's tiles, one beside the other with the same value, are one; one of the whole
+// target makes what it held unnecessary.
+void DeferClear(HostTarget* target, Blitter::Rect r, HostTarget::PendingClear clear) {
+  bool whole = ClipToTarget(*target, r);
+  if (!r.width || !r.height) return;
+  const HostTarget::PendingClear& pending = target->pending_clear;
+  if (pending.on && !whole) {
+    const bool same = pending.color == clear.color && pending.z == clear.z && pending.stencil == clear.stencil;
+    const int32_t right = pending.x + int32_t(pending.width), bottom = pending.y + int32_t(pending.height);
+    if (same && pending.y == r.y && pending.height == r.height && (right == r.x || r.x + int32_t(r.width) == pending.x)) {
+      r = {std::min(pending.x, r.x), r.y, pending.width + r.width, r.height};
+    } else if (same && pending.x == r.x && pending.width == r.width &&
+               (bottom == r.y || r.y + int32_t(r.height) == pending.y)) {
+      r = {r.x, std::min(pending.y, r.y), r.width, pending.height + r.height};
+    } else {
+      MakeCurrent(target);
+    }
+    whole = ClipToTarget(*target, r);
+  }
+  if (whole) target->content.Release();
+  clear.on = true;
+  clear.x = r.x, clear.y = r.y, clear.width = r.width, clear.height = r.height;
+  target->pending_clear = clear;
+  target->written = ++g_target_writes;
+  ++g_exchanges.clears;
+}
+
 // Clears a color target's rectangle (guest pixels, within it): the whole target through DiligentCore, a part of it
 // filled by the blitter (D80).
 void ClearColorRect(HostTarget* target, Blitter::Rect r, const float color[4]) {
   const std::array<float, 4> rgba{color[0], color[1], color[2], color[3]};
-  if (ClipToTarget(*target, r)) {
+  const bool whole = ClipToTarget(*target, r);
+  if (whole) {
+    target->content.Release();  // D-next-13
+    target->pending_clear.on = false;
+  } else {
+    MakeCurrent(target);
+  }
+  if (whole) {
     Record([view = target->view, rgba](IDeviceContext* context) {
       ITextureView* views[1] = {view};
       context->SetRenderTargets(1, views, nullptr, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
@@ -1410,7 +1559,13 @@ void ClearColorRect(HostTarget* target, Blitter::Rect r, const float color[4]) {
 
 // The same for a depth-stencil target's depth and/or stencil.
 void ClearDepthStencilRect(HostTarget* target, Blitter::Rect r, bool depth, float z, bool stencil, uint8_t s) {
-  if (ClipToTarget(*target, r)) {
+  const bool whole = ClipToTarget(*target, r);
+  if (whole && depth && stencil) {
+    target->pending_clear.on = false;  // D-next-13
+  } else {
+    MakeCurrent(target);
+  }
+  if (whole) {
     CLEAR_DEPTH_STENCIL_FLAGS clear_flags = CLEAR_DEPTH_FLAG_NONE;
     if (depth) clear_flags |= CLEAR_DEPTH_FLAG;
     if (stencil) clear_flags |= CLEAR_STENCIL_FLAG;
@@ -1501,12 +1656,20 @@ uint32_t ResolveGuestBytes(uint32_t fetch0, uint32_t fetch5, uint32_t format, ui
 void ResolveClears(const Command& c, HostTarget* source, const Blitter::Rect& copied) {
   uint32_t flags = c.r[1];
   if ((flags & 0x100) && c.has_color && source && !source->depth && (flags & 7) < 4) {
-    ClearColorRect(source, copied, c.color.data());
+    if (g_exchange_resolves) {
+      DeferClear(source, copied, {.color = c.color});
+    } else {
+      ClearColorRect(source, copied, c.color.data());
+    }
   }
   if (flags & 0x200) {
     HostTarget* depth = (flags & 7) == 4 ? source : TargetFor(Tiled(c.surfaces[4]));
     if (depth && depth->depth) {
-      ClearDepthStencilRect(depth, copied, true, float(c.f1), true, uint8_t(c.clear_stencil));
+      if (g_exchange_resolves) {
+        DeferClear(depth, copied, {.z = float(c.f1), .stencil = uint8_t(c.clear_stencil)});
+      } else {
+        ClearDepthStencilRect(depth, copied, true, float(c.f1), true, uint8_t(c.clear_stencil));
+      }
     }
   }
 }
@@ -1544,6 +1707,46 @@ void PauseView() {
                 "pair has no view to give it, so FidelityFX starts again at every pair and generates no frame; turn "
                 "the game's split off for frame generation");
   }
+}
+
+// D-next-13: what a resolve can do instead of copying: nothing, where the destination's image is the one the target gave
+// it and nobody wrote either since (the tiles of a tiled pass after the first), or give the target's image to the
+// destination, and take the destination's older one. `plain`: the copy changes no value and no position's scale; it may
+// swap red and blue (`swap_red_blue`), which the destination's views then do.
+// `guest`: the rectangle copied, in guest pixels; `from`, `to`: in the host's. False: the caller copies, with what both
+// hold brought into their images. The target then holds what it did (HostTarget::content) until it is written.
+bool ExchangeResolve(HostTarget* source, ResolvedTexture* target, const Blitter::Rect& guest, const Blitter::Rect& from,
+                     const Blitter::Rect& to, bool plain, bool swap_red_blue) {
+  if (!g_exchange_resolves) return false;
+  const HostTarget::PendingClear& clear = source->pending_clear;
+  if (clear.on && guest.x < clear.x + int32_t(clear.width) && clear.x < guest.x + int32_t(guest.width) &&
+      guest.y < clear.y + int32_t(clear.height) && clear.y < guest.y + int32_t(guest.height)) {
+    MakeCurrent(source);
+  }
+  plain = plain && source->samples == 1 && source->format == target->format && source->width == target->width &&
+          source->height == target->height && from.x == to.x && from.y == to.y;
+  if (source->content) {
+    if (plain && source->content->GetTexture() == target->texture && target->red_blue_swapped == swap_red_blue) {
+      ++g_exchanges.held;
+      return true;
+    }
+    MakeCurrent(source);
+  }
+  // Another target's content in the image about to be written.
+  if (HostTarget* holder = g_targets.HolderOf(target->texture)) MakeCurrent(holder);
+  if (!plain || clear.on || g_frames_presented < source->copies_until) return false;
+  // The whole target; or one tile of a tiled pass, drawn once for all of them (D60), each of which the game resolves.
+  bool whole = from.x == 0 && from.y == 0 && from.width == source->width && from.height == source->height;
+  if (!whole && g_tiling && g_tile_width && g_tile_height) {
+    whole = uint32_t(guest.x) % g_tile_width == 0 && uint32_t(guest.y) % g_tile_height == 0 &&
+            (guest.width == g_tile_width || guest.x + guest.width == source->guest_width) &&
+            (guest.height == g_tile_height || guest.y + guest.height == source->guest_height) &&
+            g_tiled_width == source->guest_width && g_tiled_height == source->guest_height;
+  }
+  if (!whole || !target->ExchangeImage(*source, swap_red_blue)) return false;
+  source->content = target->ImageView();
+  ++g_exchanges.given;
+  return true;
 }
 
 void ExecuteResolve(const Command& c) {
@@ -1717,6 +1920,7 @@ void ExecuteResolve(const Command& c) {
     }
     source = alias;
     copied = from = a;
+    MakeCurrent(source);  // D-next-13
   }
   // Then on the host: the source at its scale (the render scale, D37; the reduced one in an upscaled view,
   // D49; a shadow map's, D92; 1 for a native one, D127), the destination at its own (the render scale, the shadow
@@ -1764,9 +1968,17 @@ void ExecuteResolve(const Command& c) {
   Blitter::Source kind = source->depth ? (source->samples > 1 ? Blitter::Source::kDepthMsaa : Blitter::Source::kDepth)
                                        : (source->samples > 1 ? Blitter::Source::kColorMsaa : Blitter::Source::kColor);
   if (scaled) kind = source->depth ? Blitter::Source::kDepthScaled : Blitter::Source::kColorBox;
-  Record([srv = source->srv, kind, from, view = target_view, to, options](IDeviceContext* context) {
-    g_blit.Copy(context, srv, kind, from, view, to, options);
-  });
+  const bool antialiases = g_aa.mode() != Antialiasing::Mode::kOff && c.scene_caller && slice == 0;
+  if (!ExchangeResolve(source, target, copied, from, to,
+                       !scaled && !source->depth && !cube && !volume && slices == 1 && slice == 0 &&
+                           !options.float_7e3 && options.scale == 1.0f && !antialiases,
+                       options.swap_red_blue)) {
+    target_view = target->SliceView(slice);
+    options.swap_red_blue ^= target->red_blue_swapped;
+    Record([srv = source->srv, kind, from, view = target_view, to, options](IDeviceContext* context) {
+      g_blit.Copy(context, srv, kind, from, view, to, options);
+    });
+  }
   // A depth resolve that a fetch reads as k_8_8_8_8 (for the stencil): the words too (D64). Into a reduced variant
   // (D159) always: the next frame's restore reads them (D113), and a new variant has not been fetched yet, so its first
   // restore would otherwise find no words and take the depth from nothing.
@@ -1826,7 +2038,7 @@ void ExecuteResolve(const Command& c) {
       ++g_aa_skipped_once;
     } else {
       PassScope pass(PassTimer::kAntialiasing);
-      Record([texture = target->texture, view = target_view](IDeviceContext* context) {
+      Record([texture = target->texture, view = target->SliceView(slice)](IDeviceContext* context) {
         g_aa.Apply(context, texture, view);
       });
       g_scene_antialiased = true;
@@ -1891,7 +2103,8 @@ void ExecuteReadBack(const Command& c) {
       texture->guest_height != height) {
     return;
   }
-  if (texture->format != TEX_FORMAT_RGBA8_UNORM) {
+  if (texture->format != TEX_FORMAT_RGBA8_UNORM ||
+      HostTextureFormat(texture->guest_format) != TEX_FORMAT_RGBA8_UNORM) {
     static bool logged = false;
     if (!logged) {
       logged = true;
@@ -1946,6 +2159,9 @@ void ExecuteReadBack(const Command& c) {
         // The host texel holds the components as the guest's fetch reads them: the memory is that, endian-swapped.
         uint32_t value;
         std::memcpy(&value, row + 4 * size_t(host_x), 4);
+        if (texture->red_blue_swapped) {  // D-next-13
+          value = (value & 0xFF00FF00u) | (value >> 16 & 0xFF) | (value & 0xFF) << 16;
+        }
         value = rg::xenos::GPUSwap(value, endian);
         const uint32_t offset =
             tiled ? uint32_t(rg::texture_util::GetTiledOffset2D(int32_t(x), int32_t(y), pitch_div_32 * 32, 2))
@@ -2206,6 +2422,27 @@ void ExecuteEndViewGeometry() {
   if (!g_auto_views) UpscaleScene();
 }
 
+// The window's next image, asked for where a frame needs it: with V-Sync it is there once the display has let go of one,
+// which can be most of a frame later (Intel's driver, or a frame made as fast as it is shown). The frame drawn so far is
+// submitted first then (D-next-17). It went out with Present before, after the wait, the GPU standing still meanwhile with
+// a frame recorded. The caller sets all the state it draws with, and the draw path's is bound again after Present.
+ITextureView* AcquireBackBuffer() {
+  constexpr double kWaitMs = 0.5;  // less is an image that was free: one submission a frame, as ever
+  auto* context = g_device->context();
+  if (g_submit_before_wait && g_recent_image_wait_ms > kWaitMs) {
+    g_timer.Pause(context);
+    context->Flush();
+  }
+  const auto start = std::chrono::steady_clock::now();
+  ITextureView* back_buffer = g_device->swap_chain()->GetCurrentBackBufferRTV();
+  const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+  g_timer.Resume(context);
+  g_recent_image_wait_ms += (ms - g_recent_image_wait_ms) * 0.1;
+  std::lock_guard<std::mutex> lock(g_pacing_mutex);
+  g_pacing.image_wait_ms += ms;
+  return back_buffer;
+}
+
 // Composes the frame into `back_buffer` (the swap chain's, or a frame image of its size, D86).
 bool EnsureFrameImage(FrameImage& image);
 
@@ -2219,7 +2456,16 @@ void ComposePicture(ITextureView* srv, uint32_t width, uint32_t height, const Re
   const uint32_t undrawn_columns = g_fill_screen_edge ? picture_scale.UndrawnColumns() : 0;
   const uint32_t undrawn_rows = g_fill_screen_edge ? picture_scale.UndrawnRows() : 0;
   // D163: of the window's size with nothing to scale or sharpen it, the ramp straight into the target.
-  const auto& window = g_device->swap_chain()->GetDesc();
+  // Without the row below the display (D-next-18), which stays black.
+  const uint32_t hidden_rows = g_device->HiddenRows();
+  auto window = g_device->swap_chain()->GetDesc();
+  window.Height -= hidden_rows;
+  auto clear = [&] {
+    const float black[4] = {0, 0, 0, 1};
+    context->SetRenderTargets(1, &target, nullptr, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+    context->ClearRenderTarget(target, black, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+  };
+  if (srv && hidden_rows) clear();
   if (srv && width == window.Width && height == window.Height && !g_scaling.active() &&
       GetSettings().present_one_pass.Get() &&
       g_gamma.ApplyInto(context, g_blit, srv, width, height, format, swizzle, undrawn_columns, undrawn_rows, target)) {
@@ -2243,21 +2489,19 @@ void ComposePicture(ITextureView* srv, uint32_t width, uint32_t height, const Re
       gamma_applied = true;
     }
   }
-  const float black[4] = {0, 0, 0, 1};
-  context->SetRenderTargets(1, &target, nullptr, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
-  context->ClearRenderTarget(target, black, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
-  if (!srv) return;
+  if (!srv) return clear();
   // Letterbox: keep the picture's aspect ratio in the window.
-  const auto& desc = g_device->swap_chain()->GetDesc();
-  float scale = std::min(float(desc.Width) / float(width), float(desc.Height) / float(height));
+  float scale = std::min(float(window.Width) / float(width), float(window.Height) / float(height));
   uint32_t scaled_width = uint32_t(float(width) * scale), scaled_height = uint32_t(float(height) * scale);
   Blitter::Rect from{0, 0, width, height};
-  Blitter::Rect to{int32_t((desc.Width - scaled_width) / 2), int32_t((desc.Height - scaled_height) / 2), scaled_width,
+  Blitter::Rect to{int32_t((window.Width - scaled_width) / 2), int32_t((window.Height - scaled_height) / 2), scaled_width,
                    scaled_height};
   g_present_area[0] = to.x;
   g_present_area[1] = to.y;
   g_present_area[2] = int32_t(to.width);
   g_present_area[3] = int32_t(to.height);
+  // Only where the picture leaves bars (D-next-16).
+  if (!hidden_rows && (to.width < window.Width || to.height < window.Height)) clear();
   // FSR 1, NIS or CAS (D115) take the image after the gamma ramp, its swizzle applied; the stretch otherwise.
   if (gamma_applied && g_scaling.Apply(context, g_blit, source, width, height, target, to)) return;
   g_blit.Copy(context, source, Blitter::Source::kColorScaled, from, target, to, options);
@@ -2455,7 +2699,7 @@ bool PresentWithGeneratedFrame(const Command& c) {
   g_hudless_this_frame = false;
   auto show = [&](ITextureView* srv) {
     const auto& desc = g_device->swap_chain()->GetDesc();
-    ITextureView* back_buffer = g_device->swap_chain()->GetCurrentBackBufferRTV();
+    ITextureView* back_buffer = AcquireBackBuffer();
     Blitter::Rect all{0, 0, desc.Width, desc.Height};
     g_blit.Copy(context, srv, Blitter::Source::kColor, all, back_buffer, all);
     g_overlay.Present(context, back_buffer, desc.Width, desc.Height);
@@ -2479,7 +2723,7 @@ void ShowPendingFrameSynced(uint32_t index) {
   FrameImage& image = g_frame_images[g_pending_frames[index].image];
   if (image.srv) {
     auto* context = g_device->context();
-    auto* back_buffer = g_device->swap_chain()->GetCurrentBackBufferRTV();
+    auto* back_buffer = AcquireBackBuffer();
     const auto& desc = g_device->swap_chain()->GetDesc();
     const auto& from_desc = image.texture->GetDesc();
     Blitter::Rect from{0, 0, from_desc.Width, from_desc.Height}, to{0, 0, desc.Width, desc.Height};
@@ -2557,7 +2801,7 @@ void ExecutePresent(const Command& c) {
         return;
       }
       const auto& desc = g_device->swap_chain()->GetDesc();
-      ITextureView* target = g_device->swap_chain()->GetCurrentBackBufferRTV();
+      ITextureView* target = AcquireBackBuffer();
       g_present_area[0] = g_present_area[1] = 0;
       g_present_area[2] = int32_t(desc.Width);
       g_present_area[3] = int32_t(desc.Height);
@@ -2606,7 +2850,7 @@ void ExecutePresentSynced(const Command& c) {
   // Frame generation (D123); not with the guest's swaps (D86) for now.
   if (g_frame_generation && !with_swap && PresentWithGeneratedFrame(c)) return;
   FrameImage* image = with_swap ? NextFrameImage() : nullptr;
-  ITextureView* target = image ? image->rtv : g_device->swap_chain()->GetCurrentBackBufferRTV();
+  ITextureView* target = image ? image->rtv : AcquireBackBuffer();
   if (g_passes.enabled()) g_passes.Mark(g_device->context(), g_passes.Key(PassTimer::kPresent));
   PresentFrontBuffer(c, target);
   g_overlay.Present(g_device->context(), target, desc.Width, desc.Height);
@@ -2938,7 +3182,8 @@ bool Initialize(const Profile& profile, GpuHooks* graphics, void* native_window,
   };
   // FSR 3.1 picks 16-bit shaders where the GPU has them: the device enables them then (D116).
   bool fsr = GetSettings().antialiasing.Get().rfind("fsr", 0) == 0;
-  if (!device->Create(native_window, fsr) || !g_blit.Initialize(device->device())) {
+  if (!device->Create(native_window, fsr) || !g_blit.Initialize(device->device()) ||
+      !g_filter.Initialize(device->device())) {
     return fall_back("no host device");
   }
   if (!graphics->SetHostRendering(false)) {
@@ -3302,6 +3547,17 @@ bool Initialize(const Profile& profile, GpuHooks* graphics, void* native_window,
                   Antialiasing::ModeName(mode));
     }
   }
+  g_exchange_resolves = GetSettings().exchange_resolves.Get() && !g_temporal && !g_spatial && !g_ao && !g_reduced &&
+                        !g_pair_views && !g_frame_generation;
+  g_resolved.SetEightBit2101010(g_exchange_resolves && profile.resolve_2_10_10_10_as_8_8_8_8);
+  REXLOG_INFO("[native_x_renderer] resolves give their image instead of copying it where they can, and their clears wait "
+              "(D-next-13): {}{}",
+              g_exchange_resolves ? "on" : "off",
+              g_exchange_resolves && profile.resolve_2_10_10_10_as_8_8_8_8 ? ", 2_10_10_10 textures as RGBA8" : "");
+  g_submit_before_wait = GetSettings().submit_before_wait.Get();
+  g_fast_filters = GetSettings().fast_filters.Get() &&
+                   std::any_of(profile.filter_shaders.begin(), profile.filter_shaders.end(),
+                               [](const FilterShader& shader) { return shader.pixel_shader != 0; });
   // The filter that scales the image into the window, and sharpens it (D115). With the 3D view scaled up on its own
   // (D174) the filter and the sharpening are the view's: the image is presented as it is.
   if (g_spatial) {
@@ -3759,6 +4015,19 @@ void ExecuteFrameEnd(const Command& c) {
                 "600 frames read guest memory a resolve had written)",
                 frame, g_stats.clears, g_stats.resolves, g_stats.skipped_resolves, g_targets.count(),
                 g_resolved.count(), g_resolved.TakeInvalidated(), g_resolved.TakeKept(), g_resolved.TakeGoneReads());
+    if (g_exchange_resolves) {
+      REXLOG_INFO("[native_x_renderer] renderer: frame {}: since the last line (D-next-13): {} resolves gave their image, "
+                  "{} found it given, {} images copied back; {} clears waited, {} of them done",
+                  frame, g_exchanges.given, g_exchanges.held, g_exchanges.returned, g_exchanges.clears,
+                  g_exchanges.cleared);
+      g_exchanges = {};
+    }
+    if (g_fast_filters) {
+      REXLOG_INFO("[native_x_renderer] renderer: frame {}: since the last line (D-next-14): {} filter draws done with {} "
+                  "reads a pixel in all for the game's {}, {} left to the game's shader",
+                  frame, g_filter_stats.passes, g_filter_stats.taps, g_filter_stats.game_taps, g_filter_stats.left);
+      g_filter_stats = {};
+    }
     FrameTimer::Result gpu = g_timer.Take();
     REXLOG_INFO("[native_x_renderer] renderer: frame {}: {} draw calls, {} drawn, {} without targets, {} failed, {} waiting for "
                 "their pipeline; "
@@ -3921,10 +4190,11 @@ void ExecuteFrameEnd(const Command& c) {
     if (pacing.frames) {
       double n = pacing.frames;
       REXLOG_INFO("[native_x_renderer] renderer: frame {}: frame interval {:.2f} ms average, {:.2f} ms max; renderer "
-                  "CPU {:.2f} ms per frame; waiting for the GPU {:.2f} ms per frame, {:.2f} ms max",
+                  "CPU {:.2f} ms per frame; waiting for the GPU {:.2f} ms per frame, {:.2f} ms max; for an image of the "
+                  "window {:.2f} ms per frame",
                   frame, pacing.interval_ms / n, pacing.max_interval_ms,
                   (pacing.renderer_ms + double(pacing.renderer_ticks) * MsPerTick()) / n,
-                  pacing.wait_ms / n, pacing.max_wait_ms);
+                  pacing.wait_ms / n, pacing.max_wait_ms, pacing.image_wait_ms / n);
       if (g_present_with_swaps) {
         REXLOG_INFO("[native_x_renderer] renderer: frame {}: shown with the guest's swaps (D86): {} at their swap, {} "
                     "before it (two newer frames waiting), {} after waiting {} ms for it; {} skipped (a newer one's "

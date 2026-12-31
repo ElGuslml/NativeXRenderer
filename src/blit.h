@@ -87,6 +87,8 @@ class Blitter {
     // sampler2D, the average of the source texels under each target texel: a resolve into a texture at a lower scale
     // than its source's (D127); one filtered tap where the target is at most twice smaller, as kColorScaled.
     kColorBox,
+    // What Copy makes of a kColorScaled with every option at its default (D-next-16); not for callers.
+    kColorStretch,
   };
 
   bool Initialize(Diligent::IRenderDevice* device);
@@ -108,15 +110,19 @@ class Blitter {
     Diligent::RefCntAutoPtr<Diligent::IPipelineState> pso;
     Diligent::RefCntAutoPtr<Diligent::IShaderResourceBinding> srb;
   };
-  // variant: kFillDepthStencil's writes, bit 0 the depth, bit 1 the stencil.
-  Pipeline* GetPipeline(Source kind, Diligent::TEXTURE_FORMAT target_format, uint8_t variant = 0);
+  // variant: kFillDepthStencil's writes, bit 0 the depth, bit 1 the stencil; kColorGamma's GammaVariant.
+  Pipeline* GetPipeline(Source kind, Diligent::TEXTURE_FORMAT target_format, uint16_t variant = 0);
+  // kColorGamma's options that are compiled into its shader: the swizzle (bits 0:11), the ramp and the rounding.
+  static uint16_t GammaVariant(const Options& options);
+  Diligent::IShader* GammaShader(uint16_t variant);
   void Draw(Diligent::IDeviceContext* context, Pipeline* pipeline, Diligent::ITextureView* target, bool depth_target,
             const Rect& to);
 
   Diligent::IRenderDevice* device_ = nullptr;
   Diligent::RefCntAutoPtr<Diligent::IShader> vertex_shader_;
   std::map<Source, Diligent::RefCntAutoPtr<Diligent::IShader>> pixel_shaders_;
-  std::map<std::tuple<Source, Diligent::TEXTURE_FORMAT, uint8_t>, Pipeline> pipelines_;
+  std::map<uint16_t, Diligent::RefCntAutoPtr<Diligent::IShader>> gamma_shaders_;
+  std::map<std::tuple<Source, Diligent::TEXTURE_FORMAT, uint16_t>, Pipeline> pipelines_;
   Diligent::RefCntAutoPtr<Diligent::IBuffer> constants_;
 };
 

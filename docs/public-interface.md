@@ -73,7 +73,8 @@ shipped configuration:
 
 `dynamic_rendering`, `pipeline_library`, `unoptimized_kills`, `binding_cache`, `resource_signature`, `specialize`, `scale_in_constants`,
 `lean_setters`, `unwatch_rewritten`, `map_guest_memory`, `compare_unwatched`, `memory_check_threads`,
-`packet_data_physical`, `upload_ahead`, `present_one_pass`.
+`packet_data_physical`, `upload_ahead`, `present_one_pass`, `exchange_resolves`, `fast_filters`, `submit_before_wait`,
+`integrated_present`.
 
 **Diagnostics.** For bring-up and measurement; any release may change them:
 

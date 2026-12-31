@@ -81,6 +81,15 @@ struct GuestSurface {
 // RB_COLOR_INFO / RB_DEPTH_INFO, +36 the size; GRAW, 2417: +48, +52, +24).
 GuestSurface ReadSurface(const uint8_t* base, uint32_t object, bool depth, const ObjectLayout& layout);
 
+// D-next-13: a color image and its views, as a render target and a resolved texture exchange it: as a render target,
+// sampled as a 2D texture and as a 2D array of one slice, and the two with red and blue swapped.
+struct ColorImage {
+  Diligent::RefCntAutoPtr<Diligent::ITexture> texture;
+  Diligent::RefCntAutoPtr<Diligent::ITextureView> target, flat, array, swapped_flat, swapped_array;
+  // The sampled views not made yet. False if one could not be.
+  bool MakeViews(bool swapped);
+};
+
 struct HostTarget {
   Diligent::RefCntAutoPtr<Diligent::ITexture> texture;
   Diligent::ITextureView* view = nullptr;  // render target or depth-stencil view
@@ -105,6 +114,29 @@ struct HostTarget {
   // counter, else 0 (D113).
   uint32_t words_from = 0;
   uint64_t words_from_resolve = 0;
+
+  // D-next-13: a resolve gave this target's image to its destination instead of copying it, and left the target that
+  // texture's older image. What the target holds is then in the image of this view, until a draw or a clear replaces it
+  // whole or it is copied back (renderer.cpp's MakeCurrent).
+  Diligent::RefCntAutoPtr<Diligent::ITextureView> content;
+  // An image given away that had to be copied back: until this frame the target's resolves copy.
+  uint32_t copies_until = 0;
+  // D-next-13: a resolve's clear (D80) that waits: over the whole target or a part of it, in guest pixels, on top of
+  // what the target holds.
+  struct PendingClear {
+    bool on = false;
+    int32_t x = 0, y = 0;
+    uint32_t width = 0, height = 0;
+    std::array<float, 4> color{};  // of a color target
+    float z = 0.0f;                // of a depth target, its stencil too
+    uint8_t stencil = 0;
+  } pending_clear;
+  // Whether the image holds what the target does.
+  bool current() const { return !content && !pending_clear.on; }
+
+ private:
+  friend struct ResolvedTexture;
+  ColorImage image_;  // `texture`, `view` and `srv` once exchanged (ResolvedTexture::ExchangeImage)
 };
 
 // The memory of a texture: its mips, slices and samples, compressed blocks included.
@@ -141,6 +173,8 @@ class RenderTargets {
   // sample, written after `written` (the depth target's last write), the most recently written if several. A draw
   // into it wrote 32-bit words where the depth surface's are: the depth those words hold (D113). nullptr if none.
   HostTarget* FindColorOverDepth(const GuestSurface& depth, Kind kind, uint64_t written);
+  // The target whose content is in `image`, a resolved texture's (D-next-13). nullptr if none.
+  HostTarget* HolderOf(const Diligent::ITexture* image);
   // A depth surface found to be a shadow map (D92), and whether one is: the uses that do not show it (a resolve
   // from it) then find its target too.
   void MarkShadow(const GuestSurface& surface) { shadow_surfaces_.insert(SurfaceKey(surface)); }
@@ -226,9 +260,19 @@ struct ResolvedTexture {
   // A render target view of one slice of the packed texture, which is created on first use.
   Diligent::ITextureView* PackedSliceView(Diligent::IRenderDevice* device, uint32_t slice);
 
+  // D-next-13: takes the image of a color target of the same format and size and gives it this texture's (a 2D texture
+  // of one slice), as a copy that swaps red and blue or not. False, with nothing changed, if a view could not be created.
+  bool ExchangeImage(HostTarget& target, bool swap_red_blue);
+  // The image has red and blue the other way round than the texture, whose views (`srv`, ArrayView) swap them: a copy
+  // into it (SliceView) swaps them once more.
+  bool red_blue_swapped = false;
+  // The image as it is, for the target it came from (HostTarget::content).
+  Diligent::ITextureView* ImageView() const { return image_.flat; }
+
  private:
   friend class ResolvedTextures;
   Diligent::ITextureView* array_view_ = nullptr;
+  ColorImage image_;  // `texture` and its views once exchanged (D-next-13)
   Diligent::RefCntAutoPtr<Diligent::ITextureView> slice_0_;
   std::vector<Diligent::RefCntAutoPtr<Diligent::ITextureView>> slice_views_;
   Diligent::RefCntAutoPtr<Diligent::ITexture> packed_;
@@ -248,6 +292,8 @@ class ResolvedTextures {
   void SetShadowScale(const RenderScale& scale) { shadow_scale_ = scale; }
   // The scale of the reduced variants (D159): the reduced targets' (D49).
   void SetReducedScale(const RenderScale& scale) { reduced_scale_ = scale; }
+  // The 2_10_10_10 textures as RGBA8 (Profile::resolve_2_10_10_10_as_8_8_8_8, D-next-13).
+  void SetEightBit2101010(bool on) { eight_bit_2101010_ = on; }
   // Watches the guest memory the resolved textures cover, through the invalidation callbacks of the memory
   // `memory` mirrors (D70, D74); nullptr stops. The callbacks report on guest threads; the ranges are applied on
   // the renderer's thread, by the next call below.
@@ -327,6 +373,7 @@ class ResolvedTextures {
 
   Diligent::IRenderDevice* device_ = nullptr;
   RenderScale scale_, shadow_scale_, reduced_scale_;
+  bool eight_bit_2101010_ = false;
   std::map<Key, ResolvedTexture> textures_;
   uint64_t counter_ = 0;
   uint64_t generation_ = 1;

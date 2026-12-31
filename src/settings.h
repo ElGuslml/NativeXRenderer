@@ -368,6 +368,29 @@ class Settings final : public rex::SettingOwner {
                     "window's size and nothing scales it (D163): one pass instead of the ramp into a texture, a clear "
                     "and a copy. The same picture (the ramp's result rounded as the texture held it); false: as before");
   // renderer.cpp
+  REX_SETTING(bool, exchange_resolves, true,
+              "A copy of a whole render target gives its image to the texture instead of copying it, when the format and "
+                    "the size are the same, and the clear after a copy waits until the target is used again, which a "
+                    "clear of all of it makes unnecessary (D-next-13). The same picture for less GPU time; not with the "
+                    "upscalers, the ambient occlusion or frame generation. false: every copy and clear is done");
+  // renderer.cpp
+  REX_SETTING(bool, fast_filters, true,
+              "The game's blurs and reductions of a texture that its profile names are done with fewer reads: two "
+                    "neighboring texels with one bilinear read between them (D-next-14). The same sum, give or take the "
+                    "filter's rounding; at render scale 1. false: with the game's own shaders");
+  // renderer.cpp
+  REX_SETTING(bool, submit_before_wait, true,
+              "Where the display is slow to free an image for the next frame, the frame drawn so far goes to the GPU before "
+                    "the wait for that image and not after it (D-next-17): the GPU does not stand still with a frame "
+                    "ready. No effect where an image is free. false: after the wait, as before");
+  // device.cpp
+  REX_SETTING(bool, integrated_present, true,
+              "When an integrated GPU draws, the executable's request for the laptop's other GPU (its exports "
+                    "NvOptimusEnablement and AmdPowerXpressRequestHighPerformance) is taken back before the swap chain "
+                    "is made (D-next-18): with it Windows presents as for the other GPU, with more copies of every "
+                    "frame. A borderless window is then a row taller than its display. No effect with a discrete GPU, nor "
+                    "while RivaTuner Statistics Server runs, whose overlay would stall. false: the request stays");
+  // renderer.cpp
   REX_SETTING(bool, upscale_late, false,
               "DLSS's evaluation one frame late (D164): at the upscale point the motion vectors are drawn and the "
                     "last evaluated image is used, and this view's evaluation runs first thing in the next frame. Evens "
@@ -515,6 +538,10 @@ inline constexpr struct {
     {"native_x_renderer_record_delay", "native_x_renderer.record_delay"},
     {"native_x_renderer_upload_ahead", "native_x_renderer.upload_ahead"},
     {"native_x_renderer_present_one_pass", "native_x_renderer.present_one_pass"},
+    {"native_x_renderer_exchange_resolves", "native_x_renderer.exchange_resolves"},
+    {"native_x_renderer_fast_filters", "native_x_renderer.fast_filters"},
+    {"native_x_renderer_submit_before_wait", "native_x_renderer.submit_before_wait"},
+    {"native_x_renderer_integrated_present", "native_x_renderer.integrated_present"},
     {"native_x_renderer_upscale_late", "native_x_renderer.upscale_late"},
     {"native_x_renderer_gpu_passes", "native_x_renderer.gpu_passes"},
     {"native_x_renderer_specialize", "native_x_renderer.specialize"},

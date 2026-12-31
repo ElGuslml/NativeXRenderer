@@ -7376,3 +7376,165 @@ At 3440x1440 the menu starts inside the picture, where the game's own black bars
 down the whole picture, which is the game's to cover (its `src/widescreen.cpp` does since the same day; 0 and 0 with it). Not looked at: the other games, which keep their edge until their profile asks.
 
 **Revisit if:** a game shows a line at the edge of a picture inside the frame (a split screen, a mirror).
+
+## D-next-12 — The SDK's cheaper pixel shaders (2026-12-30, Gustavo)
+
+**Context:** Guitar Hero II on an Intel UHD 630 is held back by its pixel shaders (GH2Recomp's `local_docs/13`): the check after
+each product for the Xenos rule 0 * infinity = 0, no fused multiply-add, and explicit gradients for every 2D sample.
+
+**Decision:** the SDK's `gpu.xenos.fast_pixel_shaders` (on; its RECOMP.md, next-23) is passed to every translator `ShaderCache` makes. No
+setting of the library's own.
+
+**Results** (the first song at 720p for a 1080p output, 16x anisotropy, no antialiasing): the GPU 22.7 ms a frame without it, 18.8 with it.
+
+**Revisit if:** a game shows black or missing pixels that go away with the setting off: an infinity from an interpolator, a constant or
+a float texture, which the SDK does not follow. Tried only in Guitar Hero II, on that GPU.
+
+## D-next-13 — A resolve gives its image instead of copying it (2026-12-30, Gustavo)
+
+**Context:** on an Intel UHD 630, Guitar Hero II's resolves of 1280x720 took 1.9 ms of a frame of 17.7 (four copies and the two
+clears of the tiled pass's ends), in passes that change nothing: the source and the texture have one format and one size.
+
+**Decision:** `exchange_resolves` (on).
+
+- **Images.** A resolve of a whole color target into a flat texture of the same host format and size swaps the two host images
+  (`ResolvedTexture::ExchangeImage`). The target's content is then in the texture's image (`HostTarget::content`), and it
+  is copied back only if something reads the target or draws over a part of it (`MakeCurrent`). A target that needed that
+  copies for the next 120 frames before it tries again. The tiles of a tiled pass after the first find their image given.
+- **A draw over all of the target needs no copy back.** `DrawPath::Overwrites` proves it: one rectangle over the whole target
+  without blending, discards, depth or stencil test, its vertex shader run on the CPU for its vertices (the SDK's
+  `DrawExtentEstimator`, with the side it shows when the game culls faces: the SDK's next-24). At render scale 1 only.
+- **Red and blue.** The copies of every Guitar Hero II resolve swap them. The exchanged image keeps the target's order, and the
+  texture's views swap them for the shaders; a later drawn copy into it, and a read-back, take that into account.
+- **Clears.** A resolve's clears wait until the target is used again. The tiles' clears, side by side, become one, and the next
+  frame's clear of everything makes them unnecessary.
+- **`Profile::resolve_2_10_10_10_as_8_8_8_8`**: a 2_10_10_10 surface is RGBA8 on the host and its texture RGB10A2, so the
+  scene's copy could not be exchanged. With it the texture is RGBA8 too: the same colors, an alpha of 8 bits and not 2.
+
+Off with DLSS, FSR 3.1, the spatial upscale of the view, the ambient occlusion, reduced targets, the view over two frames and
+frame generation, which read the main view's targets at other times. Depth resolves still copy (D24S8 into R32F).
+
+**Results** (Guitar Hero II's first song, 1280x720 window): 10 resolves a frame give their image and none comes back; none of the 4
+clears a frame is done; the resolves of 1280x720 1.9 -> 0.3 ms, the depth's copy, and the smaller ones of the post-processing gone.
+Compared in the same frame, a texture exchanged and one copied are the same in every component (81 exchanges, 47 of them of
+images with something in them).
+
+**Revisit if:** a game shows an old image, a flash or swapped colors that go away with the setting off. Tried only in Guitar Hero II.
+
+## D-next-14 — The game's blurs with half the reads (2026-12-30, Gustavo)
+
+**Context:** the same frame's seven blur and reduction passes took 1.8 ms: 15 reads a pixel for the glow, 7 for the depth of field, 4 for
+each halving, at the prices of a translated shader.
+
+**Decision:** `fast_filters` (on), for the pixel shaders a profile names in `Profile::filter_shaders`: a sum of reads of one texture
+at interpolator 0 plus an offset, each times a weight. When such a draw covers its whole target (D-next-13's test),
+`DrawPath::FilterPass` reads the offsets and weights from the shader's constants, and `TextureFilter` draws the pass itself.
+
+- `MergeFilterTaps` adds up what every texel weighs in all the reads, then puts one bilinear read between each two neighbors. That
+  holds along an axis where every pixel falls at the same place within a texel (a whole number of texels a pixel). Along
+  another one, such as 720 lines into 320, the reads stay where they are, and a nearest one is found in the shader.
+- The draw is left to the game's shader if anything is not as this needs it: another format or sign, wrapping, an exponent,
+  weights that differ by component or are negative, coordinates that are not 0 to 1 across the target, a render scale.
+
+**Results:** 56 reads a pixel in all become 28, and those passes 1.8 -> 0.7 ms. Compared in the same frame with the game's
+shader: the halvings and the scene's reduction the same in every component; the blurs the same in 99.2 to 99.6 % of them and 1
+of 255 away in the rest. The song's glow was black, so its input was filled with the scene for the comparison.
+
+**Revisit if:** another game's blurs are worth naming. Both changes together: the GPU 17.7 -> 15.5 ms a frame.
+
+## D-next-15 — What a draw decides, once a draw and not at every pixel (2026-12-30, Gustavo)
+
+**Context:** with the copies and the blurs gone, the 3D scene is what an Intel UHD 630 spends most on in Guitar Hero II: 400 draws, 9.5 ms.
+It is not overdraw (the scene shades about 2.7 screens a frame). The driver's own figures for the shaders
+(`VK_KHR_pipeline_executable_properties`) show each pixel computing again what is the same in the whole draw: a texture's
+size, LOD bias and exponent out of its fetch constant, the scale of integer formats, the targets' exponent bias.
+
+**Decision:** the SDK's fast pixel shaders (D-next-12, the same setting) read those from the system constants. The renderer's part:
+
+- `FillSystemConstants` calls `SetTextureFetchValues` for each texture that a draw samples. A renderer that translates with
+  `SetFastPixelShaders` and leaves them unset gets black or wrong textures.
+- D146 also fixes `color_exp_bias` and `texture_results_scaled` in the variants. In most draws they are 1 and 0, and the
+  driver then drops all that depends on them. The second one is masked to the textures that the shader samples, as
+  `textures_resolution_scaled` is, so no variant is made for a texture that it does not read.
+
+**Results** (Guitar Hero II's first song, 1280x720 window, no antialiasing): the GPU 14.2 -> 10.7 ms a frame, 56 -> 59 frames a second, V-Sync's
+60 being the most. The driver's cycles for its shaders: the venue's 1942 -> 1203, the final composite 1455 -> 602.
+
+**Checked:** 93 shaders of a song, before and after, with the same random inputs, 24 tests each, 146 million values: on a GTX 1050 the
+same bits in all of them. On the UHD 630 99.9 % are, and two specialized shaders differ by more than 1 of 255. One is
+Intel's driver compiling the shader *from before* differently from its own generic version, which the new one matches. The
+other samples a 1D table whose levels hold noise in the test: there even the two versions from before differ, and with one
+level nothing does.
+
+**Learned:** a comparison on one GPU is not enough. The first shorter rounding of rsq and log turned NVIDIA's NaN (0x7FFFFFFF) into -0,
+which no Intel run showed; a shader made to give NaN did, on the GTX 1050.
+
+**Revisit if:** a texture is black, too blurred or at the wrong brightness, and is not with `gpu.xenos.fast_pixel_shaders` off. Tried only in
+Guitar Hero II.
+
+## D-next-16 — The final passes without what never changes (2026-12-30, Gustavo)
+
+**Context:** with the display at 1920x1080 and the game's own 1280x720, the picture takes two more passes: the guest's gamma ramp
+and the stretch into the window. On an Intel UHD 630 the driver counts 488 and 371 cycles a pixel for them, most of it options
+looked at in every pixel (the swizzle in a loop, the kind of ramp, the 7e3 range) that are the same for a whole game.
+
+**Decision:**
+
+- `Blitter::Copy` takes a shader of one texture read (`kColorStretch`, 59 cycles) for a scaled copy whose options are all at
+  their defaults.
+- The gamma shader is compiled for its swizzle, ramp and rounding (`GammaShader`, 265 cycles).
+- The picture after the ramp is RGB10A2 and not RGBA16F where the ramp is the 256-entry table: its entries have 10 bits.
+- The window is cleared to black only where the picture leaves bars.
+
+**Checked:** the same frames of Guitar Hero II through the passes from before and through these, 1280x720 into 1920x1080, on an
+Intel UHD 630 and on a GTX 1050: 98.5 to 99.8 % of the values are the same and the rest are 1 of 255 away. The piecewise linear ramp,
+which keeps RGBA16F, was not compared: no game at hand uses it.
+
+No setting: the picture is the same but for that rounding.
+
+## D-next-17 — The frame goes to the GPU before the wait for the window's image (2026-12-30, Gustavo)
+
+**Context:** a frame's commands went to the GPU once the frame had an image of the window to be composed into. Where the display lets an
+image go late, the GPU stood still while a whole frame waited in the renderer's hands.
+
+**Decision:** `AcquireBackBuffer` submits what the frame has so far, then asks for the image, when the recent waits for one
+are over 0.5 ms. Where images are free there is one submission a frame, as before. `native_x_renderer.submit_before_wait` turns
+it off. The frame's GPU time is measured in two parts, so the wait between them is not counted, and the log's pacing line gives
+the wait ("for an image of the window").
+
+**Results** (Guitar Hero II at 1080p on an Intel UHD 630): 54.7 -> 57.9 frames a second while Windows presented with extra copies
+(D-next-18). Without them it adds little: 60.0 with it, 59.8 without, one run.
+
+## D-next-18 — An integrated GPU presents as itself (2026-12-30, Gustavo)
+
+**Context:** at 1080p an Intel UHD 630 held Guitar Hero II at 57 to 58 frames a second with the GPU at 12.4 ms a frame, and 1 frame in 100
+took two refreshes. Part of the GPU's time was in `csrss.exe`, which a minimal Vulkan program did not show. Trying their differences
+one by one left the executable's exports: the SDK adds `NvOptimusEnablement` and `AmdPowerXpressRequestHighPerformance` to every
+game, which ask for the discrete GPU of a laptop that has two. Either is enough for Windows to present what the integrated GPU drew
+as if it came from the other one, with more copies of every frame.
+
+**Decision:** when the device's GPU is integrated, `Device::Create` sets both values to 0 before it makes the swap chain, which is when
+they are read (after it is too late). With a discrete GPU nothing changes.
+
+Presented that way, a window that covers its display exactly has another problem: Windows tries again and again to show it
+without composing it, and each try held the next image for 60 to 140 ms. A window one row taller, or shorter, does not. So
+`KeepWindowTaller` makes a borderless window one row taller than its display. The row is below the display and stays black, and
+`ComposePicture` places the picture without it. A display placed right below the first would show that black row.
+
+`native_x_renderer.integrated_present` turns both off.
+
+**Results** (the first song, 1920x1080, internal 1280x720, no antialiasing, two runs each way, alternated):
+
+| | Frames a second | GPU, ms a frame | 99th percentile | Longest in the song |
+|---|---|---|---|---|
+| off | 58.2, 57.6 | 12.4, 12.4 | 29.1, 33.2 ms | 35, 42 ms |
+| on | 60.0, 60.0 | 11.3, 10.9 | 17.9, 18.0 ms | 19, 18 ms |
+
+**RivaTuner Statistics Server:** its overlay opens every GPU about once a second inside the present. The game no longer keeps the
+discrete GPU awake, so that call can wait for it to wake up: stalls of 50 to 270 ms every few seconds. Found with the stacks of
+every thread during a stall, and gone with RivaTuner's Vulkan layer off (`DISABLE_RTSS_LAYER=1`). So while RivaTuner runs, which its
+shared memory tells, nothing of this is done and the log says so. Started after the game, it stalls.
+
+**Revisit if:** a game with the SDK's own Vulkan driver is played on an integrated GPU: this is only in this renderer. Tried on one
+laptop (UHD 630 and GTX 1050, Windows 11), whose "Activate Windows" mark is over the game and may be why its full screen is never
+shown without being composed.

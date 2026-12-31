@@ -86,21 +86,25 @@ ITextureView* DisplayGamma::Apply(IDeviceContext* context, Blitter& blit, ITextu
                                   uint32_t undrawn_rows) {
   if (!graphics_ || !front || !width || !height) return nullptr;
   Update(context);
-  if (!target_ || target_->GetDesc().Width != width || target_->GetDesc().Height != height) {
+  Blitter::Options options;
+  RampOptions(guest_format, width, height, swizzle, options);
+  // The table gives 10 bits a channel, which the smaller format holds as they are; the piecewise linear ramp more
+  // (D-next-16).
+  const TEXTURE_FORMAT target_format = options.gamma_pwl ? TEX_FORMAT_RGBA16_FLOAT : TEX_FORMAT_RGB10A2_UNORM;
+  if (!target_ || target_->GetDesc().Width != width || target_->GetDesc().Height != height ||
+      target_->GetDesc().Format != target_format) {
     target_.Release();
     TextureDesc desc;
     desc.Name = "NativeXRenderer front buffer after the gamma ramp";
     desc.Type = RESOURCE_DIM_TEX_2D;
     desc.Width = width;
     desc.Height = height;
-    desc.Format = TEX_FORMAT_RGBA16_FLOAT;  // the ramp's 10 bits (or more, PWL) survive
+    desc.Format = target_format;
     desc.Usage = USAGE_DEFAULT;
     desc.BindFlags = BIND_RENDER_TARGET | BIND_SHADER_RESOURCE;
     device_->CreateTexture(desc, nullptr, &target_);
     if (!target_) return nullptr;
   }
-  Blitter::Options options;
-  RampOptions(guest_format, width, height, swizzle, options);
   options.undrawn_columns = undrawn_columns;
   options.undrawn_rows = undrawn_rows;
   ITextureView* target = target_->GetDefaultView(TEXTURE_VIEW_RENDER_TARGET);

@@ -284,6 +284,57 @@ ITextureView* ResolvedTexture::SliceView(uint32_t slice) {
   return view;
 }
 
+bool ColorImage::MakeViews(bool swapped) {
+  auto make = [this](RefCntAutoPtr<ITextureView>& view, RESOURCE_DIMENSION dimension, bool swap) {
+    if (view) return true;
+    TextureViewDesc desc;
+    desc.ViewType = TEXTURE_VIEW_SHADER_RESOURCE;
+    desc.TextureDim = dimension;
+    desc.FirstArraySlice = 0;
+    desc.NumArraySlices = 1;
+    if (swap) {
+      desc.Swizzle = {TEXTURE_COMPONENT_SWIZZLE_B, TEXTURE_COMPONENT_SWIZZLE_G, TEXTURE_COMPONENT_SWIZZLE_R,
+                      TEXTURE_COMPONENT_SWIZZLE_A};
+    }
+    texture->CreateView(desc, &view);
+    return view != nullptr;
+  };
+  return make(flat, RESOURCE_DIM_TEX_2D, false) && make(array, RESOURCE_DIM_TEX_2D_ARRAY, false) &&
+         (!swapped || (make(swapped_flat, RESOURCE_DIM_TEX_2D, true) &&
+                       make(swapped_array, RESOURCE_DIM_TEX_2D_ARRAY, true)));
+}
+
+bool ResolvedTexture::ExchangeImage(HostTarget& target, bool swap_red_blue) {
+  if (cube || volume || slices != 1 || !target.texture || !SliceView(0)) return false;
+  if (!image_.texture) {
+    image_.texture = texture;
+    image_.target = slice_views_[0];
+  }
+  if (!target.image_.texture) {
+    target.image_.texture = target.texture;
+    target.image_.target = target.view;
+  }
+  if (!image_.MakeViews(false) || !target.image_.MakeViews(swap_red_blue)) return false;
+  std::swap(image_, target.image_);
+  texture = image_.texture;
+  slice_views_[0] = image_.target;
+  slice_0_ = swap_red_blue ? image_.swapped_flat : image_.flat;
+  srv = slice_0_;
+  array_view_ = swap_red_blue ? image_.swapped_array : image_.array;
+  red_blue_swapped = swap_red_blue;
+  target.texture = target.image_.texture;
+  target.view = target.image_.target;
+  target.srv = target.image_.flat;
+  return true;
+}
+
+HostTarget* RenderTargets::HolderOf(const ITexture* image) {
+  for (auto& [key, target] : targets_) {
+    if (target.content && target.content->GetTexture() == image) return &target;
+  }
+  return nullptr;
+}
+
 ITextureView* ResolvedTexture::PackedSliceView(IRenderDevice* device, uint32_t slice) {
   if (!texture || cube || volume || slice >= slices) return nullptr;
   if (!packed_) {
@@ -467,6 +518,7 @@ ResolvedTexture* ResolvedTextures::GetOrCreate(uint32_t address, uint32_t guest_
   ++generation_;
   texture.last_used = frame_;
   TEXTURE_FORMAT format = HostTextureFormat(guest_format);
+  if (format == TEX_FORMAT_RGB10A2_UNORM && eight_bit_2101010_) format = TEX_FORMAT_RGBA8_UNORM;  // D-next-13
   if (format == TEX_FORMAT_UNKNOWN) {
     REXLOG_WARN("[native_x_renderer] resolve to texture format {} not supported", guest_format);
     return nullptr;

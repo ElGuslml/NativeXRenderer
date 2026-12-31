@@ -106,6 +106,8 @@ class Device {
   void ExpectPresent() { expected_.fetch_add(1, std::memory_order_relaxed); }
   // Whether the window's client area is the swap chain's and not empty: Present needs no resize (UpdateSize) then.
   bool SizeUnchanged() const;
+  // The rows at the bottom of the swap chain that lie below the display (D-next-18): 0 or 1.
+  uint32_t HiddenRows() const;
   uint64_t frames_completed() const { return frame_fence_->GetCompletedValue(); }
   // Waits until the GPU has finished frame `frame` (the frame fence; D192's occlusion query answers).
   void WaitForFrame(uint64_t frame) { frame_fence_->Wait(frame); }
@@ -132,9 +134,15 @@ class Device {
   // D182: whether the window's client area covers its display (borderless or full screen), looked at again every
   // kCoverCheck presents.
   bool WindowCoversDisplay();
+  void KeepWindowTaller();
   static constexpr int kCoverCheck = 30;
   int cover_check_ = 0;
   bool covers_display_ = true;
+  // D-next-18: an integrated GPU presents as itself, the window's height once it was made a row taller than its display (0 while it is
+  // not), and the presents left until the window is looked at.
+  bool integrated_present_ = false;
+  uint32_t taller_height_ = 0;
+  int taller_check_ = 0;
   std::string present_mode_;
   bool present_mode_applied_ = false;
   bool force_vsync_ = false;

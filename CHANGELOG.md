@@ -45,6 +45,20 @@ that line.
 - `Profile::fill_screen_edge` (D-next-11), off unless the game asks: at a render scale above 1, the picture's first row and
   column, which a full-screen background does not reach, no longer show the 3D scene behind a menu. The setting
   `native_x_renderer.fill_screen_edge` turns it off.
+- **Less GPU time for copies** (D-next-13): a copy of a whole render target gives its image to the texture where the formats
+  allow it, and the clears after a copy wait until they are needed. On in every game without an upscaler, the ambient occlusion or
+  frame generation; `native_x_renderer.exchange_resolves` turns it off. `Profile::resolve_2_10_10_10_as_8_8_8_8` lets a game's
+  2_10_10_10 scene take part.
+- `Profile::filter_shaders` (D-next-14): the game's blurs and reductions done with about half the texture reads.
+  `native_x_renderer.fast_filters` turns it off.
+- **Cheaper pixel shaders** (D-next-12, D-next-15), with an SDK that has `gpu.xenos.fast_pixel_shaders` (on): the Xenos arithmetic
+  emulated only where it can matter, and what a draw decides computed once a draw. On an Intel UHD 630 at 720p, together with the two
+  above, Guitar Hero II goes from about 38 to 59 frames a second. `gpu.xenos.fast_pixel_shaders = false` turns it off.
+- **60 frames a second at 1080p on a laptop's integrated GPU** (D-next-16 to D-next-18; Guitar Hero II on an Intel UHD 630, the game's
+  own 1280x720 shown at 1920x1080, no antialiasing). Windows presents what the integrated GPU drew without extra copies: the
+  executable's request for the discrete GPU is taken back, and a borderless window is one row taller than its display. `native_x_renderer.integrated_present`
+  turns it off, and it stays off while RivaTuner Statistics Server runs, whose overlay would stall. Cheaper final passes. And the frame goes to
+  the GPU before the wait for the window's image (`native_x_renderer.submit_before_wait`).
 
 ### Fixed
 
