@@ -157,6 +157,19 @@ struct FilterShader {
   bool alpha_zero = false;      // it writes 0 in the alpha
 };
 
+// A full-screen draw of the game's that only puts back a picture a resolve took: each pixel of a render target from the same
+// pixel of a texture (Profile::restore_shaders). It may put a depth back too, from a depth resolve read as k_8_8_8_8 (D64)
+// and drawn into a k_8_8_8_8 color surface at the depth surface's EDRAM (D113).
+struct RestoreShader {
+  uint64_t pixel_shader = 0;     // the hash of its microcode, as the trace prints it
+  uint32_t color_fetch = 0;      // the fetch constant of the texture with the picture
+  uint32_t color_target = 0;     // the render target it goes to
+  int32_t alpha_constant = -1;   // the float constant whose w the alpha is multiplied by; -1: none
+  bool by_position = false;      // it reads the texel at the pixel's position, not at interpolator 0's x and y (0 to 1)
+  int32_t depth_fetch = -1;      // the fetch constant of the texture with the depth resolve's words; -1: no depth
+  uint32_t depth_target = 0;     // the render target at the depth surface's EDRAM they go to
+};
+
 struct Profile {
   const char* game = "";
   const char* xdk_version = "";  // as read from the XEX (for example "2.0.5426")
@@ -258,6 +271,9 @@ struct Profile {
   // The game's blurs and reductions, which the library then does itself with fewer reads of the texture, for the same
   // sum, where a draw covers all of its target (D-next-14).
   std::array<FilterShader, 8> filter_shaders{};
+  // The game's draws that put back a picture a resolve took (and its depth), which the library then does itself where one
+  // covers all of its targets: the image given back instead of drawn, and the depth left where it is (D-next-20).
+  std::array<RestoreShader, 4> restore_shaders{};
   // The game reads each occlusion query with Query GetData a frame or more after issuing it, and gives its query
   // objects to different things from use to use (The Beatles: Rock Band's flares: a ring of 256 query ids, a new one
   // per test, each read in the next frame). The latest count for a query's address (D32) is then another thing's, and

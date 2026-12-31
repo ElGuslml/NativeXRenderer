@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <map>
 #include <tuple>
@@ -46,6 +47,9 @@ struct BlitOptions {
   // kColorGamma: the ramp texture (gamma.h), and which of its ramps to apply.
   Diligent::ITextureView* ramp = nullptr;
   bool gamma_pwl = false;
+  // kColorGamma: a curve that gives what the table does, from its value's first power on, instead of the ramp texture
+  // (DisplayGamma::FitCurve, D-next-20); null: the texture.
+  const std::array<float, 6>* gamma_curve = nullptr;
   // kColorGamma: the result rounded to a 16-bit float, as a 16-bit float target would hold it (D163).
   bool gamma_half = false;
   // kDepthStencilPacked: the stencil view of the depth target, and whether its depth is float24 (20e4,
@@ -59,6 +63,7 @@ struct BlitOptions {
   // kColorScaled, kColorGamma: the source's first columns and rows that the game left undrawn; each shows the first
   // drawn one instead (D-next-11).
   uint32_t undrawn_columns = 0, undrawn_rows = 0;
+  float alpha_scale = 1.0f;  // kColorAlpha
 };
 
 class Blitter {
@@ -89,6 +94,9 @@ class Blitter {
     kColorBox,
     // What Copy makes of a kColorScaled with every option at its default (D-next-16); not for callers.
     kColorStretch,
+    // sampler2D, read texel by texel, its alpha times `alpha_scale` (D-next-20): the whole of a texture into a target of
+    // its size.
+    kColorAlpha,
   };
 
   bool Initialize(Diligent::IRenderDevice* device);
@@ -112,7 +120,8 @@ class Blitter {
   };
   // variant: kFillDepthStencil's writes, bit 0 the depth, bit 1 the stencil; kColorGamma's GammaVariant.
   Pipeline* GetPipeline(Source kind, Diligent::TEXTURE_FORMAT target_format, uint16_t variant = 0);
-  // kColorGamma's options that are compiled into its shader: the swizzle (bits 0:11), the ramp and the rounding.
+  // kColorGamma's options that are compiled into its shader: the swizzle (bits 0:11), the ramp or curve and the
+  // rounding.
   static uint16_t GammaVariant(const Options& options);
   Diligent::IShader* GammaShader(uint16_t variant);
   void Draw(Diligent::IDeviceContext* context, Pipeline* pipeline, Diligent::ITextureView* target, bool depth_target,

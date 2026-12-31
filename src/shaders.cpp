@@ -87,7 +87,7 @@ bool ShaderCache::Initialize(IRenderDevice* device, const RenderScale& scale, bo
   // D146: needs the textures named by their place, so that a specialized pipeline shares its generic one's resource
   // signature and binding sets.
   specialize_ = GetSettings().specialize.Get() && ResourceSignatureOn();
-  REXLOG_INFO("[native_x_renderer] pixel shaders specialized to each draw's texture signs, swizzles and flags (D146): {}",
+  REXLOG_INFO("[native_x_renderer] shaders specialized to each draw's texture signs, swizzles, byte orders and flags (D146): {}",
               specialize_ ? "on" : "off");
   // Two workers: a level load translates about a hundred shaders at up to 2.7 ms each, and the game's
   // threads and DiligentCore's four pipeline compilation threads (D28) need the cores at the same time.
@@ -97,9 +97,11 @@ bool ShaderCache::Initialize(IRenderDevice* device, const RenderScale& scale, bo
 }
 
 void ShaderCache::ConfigureScale(rg::SPIRVShaderTranslator& translator) const {
-  // The SDK's gpu.xenos.fast_pixel_shaders, for every translator this cache makes.
+  // The SDK's gpu.xenos.fast_pixel_shaders and fast_vertex_shaders, for every translator this cache makes.
   const rg::XenosSettings* settings = internal::Guest().settings;
   translator.SetFastPixelShaders(settings && settings->fast_pixel_shaders.Get());
+  translator.SetFastVertexShaders(settings && settings->fast_vertex_shaders.Get());
+  translator.SetSharedMemoryZeros(rg::SharedMemory::kBufferSize / 4);  // GuestMemory::kZeros
   if (scale_in_constants_) {
     // Read from the system constants (the SDK's recomp change 73, D128): the translation is the same at every scale.
     translator.SetDynamicResolutionScale(true);
@@ -179,8 +181,18 @@ void ShaderCache::Queue(Job job) {
   jobs_cv_.notify_one();
 }
 
-const std::vector<std::pair<uint32_t, uint32_t>>& ShaderCache::SpecializedRanges() {
+const std::vector<std::pair<uint32_t, uint32_t>>& ShaderCache::SpecializedRanges(bool vertex) {
   using Constants = rg::SPIRVShaderTranslator::SystemConstants;
+  static const std::vector<std::pair<uint32_t, uint32_t>> vertex_ranges = {
+      {uint32_t(offsetof(Constants, flags)), uint32_t(offsetof(Constants, flags) + sizeof(Constants::flags))},
+      {uint32_t(offsetof(Constants, vertex_index_endian)),
+       uint32_t(offsetof(Constants, vertex_index_endian) + sizeof(Constants::vertex_index_endian))},
+      {uint32_t(offsetof(Constants, line_loop_closing_index)),
+       uint32_t(offsetof(Constants, line_loop_closing_index) + sizeof(Constants::line_loop_closing_index))},
+      {uint32_t(offsetof(Constants, vertex_fetch_endians)),
+       uint32_t(offsetof(Constants, vertex_fetch_endians) + sizeof(Constants::vertex_fetch_endians))},
+  };
+  if (vertex) return vertex_ranges;
   static const std::vector<std::pair<uint32_t, uint32_t>> ranges = {
       {uint32_t(offsetof(Constants, flags)), uint32_t(offsetof(Constants, flags) + sizeof(Constants::flags))},
       {uint32_t(offsetof(Constants, textures_resolution_scaled)),
@@ -194,6 +206,12 @@ const std::vector<std::pair<uint32_t, uint32_t>>& ShaderCache::SpecializedRanges
        uint32_t(offsetof(Constants, color_exp_bias) + sizeof(Constants::color_exp_bias))},
       {uint32_t(offsetof(Constants, texture_results_scaled)),
        uint32_t(offsetof(Constants, texture_results_scaled) + sizeof(Constants::texture_results_scaled))},
+      // D-next-20: the 3D textures, whose fetches otherwise choose between a 3D and a stacked one at each pixel, and
+      // the alpha to coverage, whose code every alpha tested shader otherwise carries.
+      {uint32_t(offsetof(Constants, alpha_to_mask)),
+       uint32_t(offsetof(Constants, alpha_to_mask) + sizeof(Constants::alpha_to_mask))},
+      {uint32_t(offsetof(Constants, textures_3d)),
+       uint32_t(offsetof(Constants, textures_3d) + sizeof(Constants::textures_3d))},
   };
   return ranges;
 }
@@ -293,10 +311,11 @@ void ShaderCache::Translate(rg::SPIRVShaderTranslator& translator, const Job& jo
   }
   if (!translation->IsValid()) return finish(kFailed);
   std::vector<uint32_t> spirv = HostModule(*translation);
-  // D146: what a draw could fix in this pixel shader.
-  if (specialize_ && !vertex) {
-    job.host->specializable =
-        spirv::FindUniformWords(spirv.data(), spirv.size(), "xe_uniform_system_constants", SpecializedRanges());
+  // D146: what a draw could fix in this shader. A vertex shader only as the SDK's fast ones, whose fetches take their
+  // byte order from the system constants (D-next-20).
+  if (specialize_ && (!vertex || translator.are_vertex_shaders_fast())) {
+    job.host->specializable = spirv::FindUniformWords(spirv.data(), spirv.size(), "xe_uniform_system_constants",
+                                                      SpecializedRanges(vertex));
   }
 
   std::string name = std::string(vertex ? "VS " : "PS ") + std::to_string(shader.GetUcodeDataHash()) + " mod " +
@@ -331,15 +350,16 @@ std::vector<uint32_t> ShaderCache::HostModule(const rg::Shader::Translation& tra
   return spirv;
 }
 
-// On a worker thread: a finished pixel translation's SPIR-V with its specializable words made constants (D146).
+// On a worker thread: a finished translation's SPIR-V with its specializable words made constants (D146).
 void ShaderCache::MakeSpecializedShader(const Job& job) {
   const rg::Shader::Translation* translation = job.translation;
   auto finish = [&](uint32_t state) { job.host->state.store(state, std::memory_order_release); };
+  const bool vertex = translation->GetShader().GetType() == rg::xenos::ShaderType::kVertex;
   std::vector<uint32_t> module = HostModule(*translation);
-  std::vector<uint32_t> spirv =
-      spirv::SpecializeUniformWords(module.data(), module.size(), "xe_uniform_system_constants", SpecializedRanges(),
-                                    job.base->specializable, job.values.data());
-  std::string name = "PS " + std::to_string(translation->GetShader().GetUcodeDataHash()) + " mod " +
+  std::vector<uint32_t> spirv = spirv::SpecializeUniformWords(
+      module.data(), module.size(), "xe_uniform_system_constants", SpecializedRanges(vertex), job.base->specializable,
+      job.values.data());
+  std::string name = (vertex ? "VS " : "PS ") + std::to_string(translation->GetShader().GetUcodeDataHash()) + " mod " +
                      std::to_string(translation->GetModification()) + " specialized " + std::to_string(job.key);
   if (spirv.empty()) {
     REXLOG_WARN("[native_x_renderer] {}: could not be specialized (D146)", name);
@@ -347,7 +367,7 @@ void ShaderCache::MakeSpecializedShader(const Job& job) {
   }
   ShaderCreateInfo create_info;
   create_info.Desc.Name = name.c_str();
-  create_info.Desc.ShaderType = SHADER_TYPE_PIXEL;
+  create_info.Desc.ShaderType = vertex ? SHADER_TYPE_VERTEX : SHADER_TYPE_PIXEL;
   create_info.Desc.UseCombinedTextureSamplers = false;
   create_info.EntryPoint = "main";
   create_info.ByteCode = spirv.data();

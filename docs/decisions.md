@@ -7571,3 +7571,53 @@ without an end to the wait, it is left alone for 1800 presents, and twice as lon
 Without the probe: no frame dropped on the UHD 630 in a window, nor on a GTX 1050 at 1080p.
 
 **Revisit if:** the frames not shown in the log's summary (every 3000 frames) grow in a game that runs well.
+
+## D-next-20 — Whole-screen work an integrated GPU does not need to do (2026-12-31, Gustavo)
+
+**Context:** "I think the Intel can still be optimized to run at 60 FPS at 1080p". Guitar Hero: Warriors of Rock on an Intel UHD 630 at
+1080p was at 35 frames a second with D-next-12 to D-next-19. On that GPU a pass over the whole screen is bound by the RAM's bandwidth, 0.4 to
+0.9 ms for a plain copy, and the game's frame had some fifteen of them.
+
+**Decision:** the same picture with fewer of them. Each part is general, and the game's profile only names shaders and callers.
+
+- **SMAA in place, at the edges alone** (`native_x_renderer.fast_antialiasing`). It copied the image, then blended the whole screen
+  from the copy. Now the edge pass writes a stencil too, and the weights, the blending and the write back touch only the pixels marked in
+  it. The last pass erases what the others wrote, so nothing is cleared. The edge pass reads three texels where it read more. FXAA
+  reads one image and writes another, with no copy.
+- **Exchanged resolves (D-next-13) at any scale**, an image that had to be copied back noted per destination, and a resolve's clear
+  kept waiting for ClearColor and ClearDepthStencil too.
+- **A picture put back is given back** (`native_x_renderer.fast_restores`, `Profile::restore_shaders`). The game's split render copies the
+  stage, and the next frame begins by drawing that copy back, with its depth. The image goes back to the target instead, and a
+  depth that nothing has changed since stays where it is.
+- **The gamma ramp as a curve** (`native_x_renderer.fast_gamma`): the 256-entry table read per channel becomes a polynomial of six
+  terms, used only where no entry is more than 0.8 of 255 away. Some levels are the next one of 255. Black and white are exact.
+- **D-next-18's extra row**: only that row is painted black, not the whole image first.
+- **Vertex shaders specialized too** (D146): the flags, and the byte order of the indices and of each vertex buffer.
+- **1024 bytes of zeros after the guest memory's mirror**, so that a vertex past the end of its buffer reads them (SDK change next-29).
+
+**Results** (UHD 630, 1080p, the same song and venue, one run each; the first two with V-Sync at 60, the others with no limit;
+next-27 to next-29 are the SDK's changes):
+
+| | FPS | GPU, ms a frame |
+|---|---|---|
+| 2.5.0 | 24.1 | 35.5 |
+| D-next-12 to D-next-19 | 35.1 | 27.0 |
+| with this entry | 50.0 | 17.9 |
+| and next-27 | 54.0 | 16.1 |
+| and next-28, with the vertex shaders specialized | 57.3 | 15.2 |
+| and next-29 | 59.5 | 14.3 |
+
+With V-Sync at 60 the song then averages 58.8, and its heaviest second 52. At 720p it holds 60 (9.6 ms, from 14.8).
+On a GTX 1050 at 1080p the GPU's time goes from 4.96 to 2.79 ms.
+
+**Tried and left out:**
+
+- Uploads to the mirror gathered into one copy a frame: 0.3 ms worse.
+- The scene in strips or tiles, so that a pass finds the last one's pixels in the cache: slower.
+- Solid draws with moving vertices (the characters) before those whose vertices stay (the stage): the operations were
+  held back in the record queue and released behind the others. 120 of a frame's draws moved, the picture was right, and the time was the same
+  (-0.03 ms, give or take 0.11). What is painted twice is the stage over itself.
+- A depth pass first: the stage has 250,000 vertices a frame, and they cost more than the pixels it would hide.
+
+**Revisit if:** a game's picture put back shows something else (the log counts what was given back and what was left), or a
+driver keeps stencil and color passes from sharing a render pass.

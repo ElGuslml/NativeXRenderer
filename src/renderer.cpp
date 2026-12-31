@@ -265,6 +265,15 @@ constexpr uint32_t kCopiesAfterReturn = 120;  // frames
 // D-next-14 (native_x_renderer_fast_filters): the profile's filter shaders done by the library. Since the stats line: the
 // draws done so, the reads of the game's shaders in them and those made, and the draws left to the game's shader.
 bool g_fast_filters = false;
+// D-next-20 (native_x_renderer_fast_restores): the profile's restore shaders done by the library. Since the stats line: the
+// images given back, those copied, the depths left where they were, those copied, and the draws left to the game's shader.
+bool g_fast_restores = false;
+struct {
+  uint32_t given = 0, copied = 0, depths_kept = 0, depths_copied = 0, left = 0;
+} g_restores;
+// The library put this depth back in one of the last frames, and nothing read its words (D64) since: a resolve into it does
+// not write them.
+constexpr uint32_t kRestoredFrames = 4;
 // D-next-17 (native_x_renderer_submit_before_wait), and how long the frames lately waited for an image of the window.
 bool g_submit_before_wait = false;
 double g_recent_image_wait_ms = 0.0;
@@ -999,6 +1008,7 @@ void PromoteReduced(const HostTarget* upscaled) {
       continue;
     }
     if (!full || reduced->samples > 1) continue;
+    full->depth_taken_by = 0;
     Blitter::Rect from{0, 0, reduced->width, reduced->height}, to{0, 0, full->width, full->height};
     Record([srv = reduced->srv, view = full->view, from, to,
             kind = reduced->depth ? Blitter::Source::kDepthToDepth : Blitter::Source::kColorScaled](
@@ -1125,6 +1135,10 @@ void CarryColorIntoDepth(const GuestSurface& surface, HostTarget* depth) {
     });
   }
   depth->written = ++g_target_writes;
+  depth->depth_taken_by = resolved && r.width == depth->guest_width && r.height == depth->guest_height &&
+                                  words->width == depth->width && words->height == depth->height
+                              ? words->last_resolve
+                              : 0;
   if (g_draw) g_draw->TargetsChanged();
   static bool logged[2] = {};
   if (!logged[resolved]) {
@@ -1169,6 +1183,80 @@ bool AmbientOcclusionCamera(AmbientOcclusion::Camera& camera, float& z_min, floa
   return AmbientOcclusion::CameraFromMatrix(m, camera);
 }
 
+// D-next-20: a draw with one of the profile's restore shaders, done here. The picture: the texture's image given to the
+// target, which leaves the texture the target's old one until the game resolves into it again; copied where the shader
+// changes it (its alpha), or while something else reads the texture after (ResolvedTexture::unread_restores). The depth: where the resolve took it
+// from, while nothing has been drawn into that target since, not even the clear that waits, which is then forgotten; else
+// copied from the resolve, as D113 does. False, with nothing done, for the caller to draw.
+bool RestoreTargets(const Command& c, const RestoreShader& shader, const DrawPath::Restore& restore,
+                    const std::array<HostTarget*, 5>& targets) {
+  using Kind = RenderTargets::Kind;
+  HostTarget* color = targets[shader.color_target];
+  HostTarget* words = restore.depth ? targets[shader.depth_target] : nullptr;
+  HostTarget* depth = nullptr;
+  if (words) {
+    depth = g_targets.FindDepthUnderColor(Tiled(c.surfaces[shader.depth_target]),
+                                          words->native ? Kind::kNative : Kind::kRender);
+    if (!depth || depth->samples != 1 || depth->width != restore.depth->width || depth->height != restore.depth->height) {
+      return false;
+    }
+  }
+  const bool swapped = restore.color->red_blue_swapped != restore.swap_red_blue;
+  HostTarget* holder = g_targets.HolderOf(restore.color->texture);
+  if (holder && holder != color) MakeCurrent(holder);
+  const Blitter::Rect all{0, 0, color->width, color->height};
+  if (!swapped && restore.alpha == 1.0f && restore.color->unread_restores >= ResolvedTexture::kUnreadRestores &&
+      restore.color->ExchangeImage(*color, false)) {
+    restore.color->image_given_back = true;
+    ++g_restores.given;
+  } else {
+    Blitter::Options options;
+    options.swap_red_blue = restore.swap_red_blue;
+    options.alpha_scale = restore.alpha;
+    Record([srv = restore.color->srv, view = color->view, all, options](IDeviceContext* context) {
+      g_blit.Copy(context, srv, Blitter::Source::kColorAlpha, all, view, all, options);
+    });
+    ++g_restores.copied;
+  }
+  restore.color->put_back = true;
+  ++restore.color->unread_restores;
+  g_resolved.Changed();  // so that a fetch of it is looked up again, and noted
+  color->content.Release();
+  color->pending_clear.on = false;
+  color->words_from = 0;
+  color->written = ++g_target_writes;
+  if (depth) {
+    words->content.Release();
+    words->pending_clear.on = false;
+    words->words_from = restore.depth->address;
+    words->words_from_resolve = restore.depth->last_resolve;
+    words->written = ++g_target_writes;
+    if (depth->depth_taken_by == restore.depth->last_resolve) {
+      depth->pending_clear.on = false;
+      ++g_restores.depths_kept;
+    } else {
+      MakeCurrent(depth);  // the stencil
+      Record([srv = restore.depth->srv, view = depth->view, all](IDeviceContext* context) {
+        g_blit.Copy(context, srv, Blitter::Source::kDepthToDepth, all, view, all);
+      });
+      depth->depth_taken_by = restore.depth->last_resolve;
+      ++g_restores.depths_copied;
+    }
+    depth->written = ++g_target_writes;
+    if (!restore.depth->packed_read) restore.depth->read_packed = false;
+    restore.depth->packed_read = false;
+    restore.depth->restored_frame = g_frames_presented + 1;
+  }
+  g_draw->TargetsChanged();
+  static bool logged = false;
+  if (!logged) {
+    logged = true;
+    REXLOG_INFO("[native_x_renderer] the game's shader {:016x} puts back a {}x{} picture{}: done by the library (D-next-20)",
+                shader.pixel_shader, color->guest_width, color->guest_height, depth ? " and its depth" : "");
+  }
+  return true;
+}
+
 void ExecuteDraw(const Command& c) {
   RendererTime time;
   if (!g_draw) {
@@ -1194,6 +1282,29 @@ void ExecuteDraw(const Command& c) {
   }
   const StateTracker::Program& vertex_program = c.programs[0] ? *c.programs[0] : StateTracker::kNoProgram;
   const StateTracker::Program& pixel_program = c.programs[1] ? *c.programs[1] : StateTracker::kNoProgram;
+  // D-next-20: a draw that only puts back what a resolve took.
+  if (g_fast_restores && c.programs[1] && !g_tiling && !targets[4]) {
+    for (const RestoreShader& shader : g_profile->restore_shaders) {
+      if (!shader.pixel_shader || shader.pixel_shader != pixel_program.hash) continue;
+      const std::span<const DrawPath::Copy> inline_copies(copies.data(), c.copy_count);
+      bool whole = true;
+      for (uint32_t i = 0; i < 4 && whole; ++i) {
+        const bool written = i == shader.color_target || (shader.depth_fetch >= 0 && i == shader.depth_target);
+        whole = written ? targets[i] && g_draw->Overwrites(vertex_program, pixel_program, inline_copies, *targets[i], false, i)
+                        : !targets[i];
+      }
+      DrawPath::Restore restore;
+      if (whole && g_draw->RestorePass(shader, *targets[shader.color_target], restore)) {
+        if (g_passes.enabled()) {
+          g_passes.Mark(g_device->context(), g_passes.DrawKey(targets[shader.color_target], PassTimer::kRectangles,
+                                                              shader.pixel_shader));
+          g_passes.CountDraw();
+        }
+        if (RestoreTargets(c, shader, restore, targets)) return;
+      }
+      ++g_restores.left;
+    }
+  }
   // D-next-13: what the targets hold brought into their images, but for a draw that replaces all of it. D-next-14: such a
   // draw with one of the profile's filter shaders is done by the library.
   bool overwrites = false;
@@ -1228,6 +1339,10 @@ void ExecuteDraw(const Command& c) {
   for (uint32_t i = 0; i < 5; ++i) {
     if (targets[i]) targets[i]->written = ++g_target_writes;
     if (targets[i] && !first_target) first_target = targets[i];
+  }
+  if (targets[4]) {
+    const auto control = g_registers->Get<rg::reg::RB_DEPTHCONTROL>();
+    if ((control.z_enable && control.z_write_enable) || control.stencil_enable) targets[4]->depth_taken_by = 0;
   }
   if (g_passes.enabled()) {
     uint32_t primitive = g_registers->values[rg::XE_GPU_REG_VGT_DRAW_INITIATOR] & 0x3F;
@@ -1486,7 +1601,7 @@ void MakeCurrent(HostTarget* target) {
       g_blit.Copy(context, content, Blitter::Source::kColor, all, view, all);
     });
     target->content.Release();
-    target->copies_until = g_frames_presented + kCopiesAfterReturn;
+    target->copies_until[target->content_address] = g_frames_presented + kCopiesAfterReturn;
     ++g_exchanges.returned;
     if (g_draw) g_draw->TargetsChanged();
   }
@@ -1580,7 +1695,26 @@ void ClearDepthStencilRect(HostTarget* target, Blitter::Rect r, bool depth, floa
     });
   }
   target->written = ++g_target_writes;
+  target->depth_taken_by = 0;
   if (g_draw) g_draw->TargetsChanged();
+}
+
+// A clear of the game's (D-next-20): one of a whole target waits, as a resolve's does, for the use that needs it.
+void ClearColor(HostTarget* target, Blitter::Rect r, const std::array<float, 4>& color) {
+  Blitter::Rect clipped = r;
+  if (g_exchange_resolves && ClipToTarget(*target, clipped)) {
+    DeferClear(target, r, {.color = color});
+  } else {
+    ClearColorRect(target, r, color.data());
+  }
+}
+void ClearDepthStencil(HostTarget* target, Blitter::Rect r, bool depth, float z, bool stencil, uint8_t s) {
+  Blitter::Rect clipped = r;
+  if (g_exchange_resolves && depth && stencil && ClipToTarget(*target, clipped)) {
+    DeferClear(target, r, {.z = z, .stencil = s});
+  } else {
+    ClearDepthStencilRect(target, r, depth, z, stencil, s);
+  }
 }
 
 void ExecuteClear(const Command& c) {
@@ -1600,14 +1734,14 @@ void ExecuteClear(const Command& c) {
     if (!(flags & (1u << i))) continue;
     HostTarget* target = TargetFor(Tiled(c.surfaces[i]));
     if (!target || !c.has_color) continue;
-    ClearColorRect(target, rect(target), c.color.data());
+    ClearColor(target, rect(target), c.color);
   }
   if (flags & 0x30) {
     Binding binding = BindingOf(c) == Binding::kDepthOnly ? Binding::kDepthOnly : Binding::kUnknown;
     const GuestSurface depth = Tiled(c.surfaces[4]);
     HostTarget* target = TargetFor(depth, binding);
     if (target) {
-      ClearDepthStencilRect(target, rect(target), (flags & 0x10) != 0, float(c.f1), (flags & 0x20) != 0,
+      ClearDepthStencil(target, rect(target), (flags & 0x10) != 0, float(c.f1), (flags & 0x20) != 0,
                             uint8_t(stencil));
     }
     // D173: a shadow map's depth surface the game also draws into with a color target has a second host target, at the
@@ -1622,7 +1756,7 @@ void ExecuteClear(const Command& c) {
       const Kind other = g_below_guest ? Kind::kNative : Kind::kRender;
       HostTarget* twin = g_targets.Find(depth, target && target->shadow ? other : Kind::kShadow);
       if (twin && twin != target) {
-        ClearDepthStencilRect(twin, rect(twin), (flags & 0x10) != 0, float(c.f1), (flags & 0x20) != 0,
+        ClearDepthStencil(twin, rect(twin), (flags & 0x10) != 0, float(c.f1), (flags & 0x20) != 0,
                               uint8_t(stencil));
         static bool logged = false;
         if (!logged) {
@@ -1714,8 +1848,8 @@ void PauseView() {
 // it and nobody wrote either since (the tiles of a tiled pass after the first), or give the target's image to the
 // destination, and take the destination's older one. `plain`: the copy changes no value and no position's scale; it may
 // swap red and blue (`swap_red_blue`), which the destination's views then do.
-// `guest`: the rectangle copied, in guest pixels; `from`, `to`: in the host's. False: the caller copies, with what both
-// hold brought into their images. The target then holds what it did (HostTarget::content) until it is written.
+// `guest`: the rectangle copied, in guest pixels; `from`, `to`: in the host's. False: the caller copies, from
+// HostTarget::ContentView. The target then holds what it did (HostTarget::content) until it is written.
 bool ExchangeResolve(HostTarget* source, ResolvedTexture* target, const Blitter::Rect& guest, const Blitter::Rect& from,
                      const Blitter::Rect& to, bool plain, bool swap_red_blue) {
   if (!g_exchange_resolves) return false;
@@ -1726,16 +1860,19 @@ bool ExchangeResolve(HostTarget* source, ResolvedTexture* target, const Blitter:
   }
   plain = plain && source->samples == 1 && source->format == target->format && source->width == target->width &&
           source->height == target->height && from.x == to.x && from.y == to.y;
-  if (source->content) {
-    if (plain && source->content->GetTexture() == target->texture && target->red_blue_swapped == swap_red_blue) {
-      ++g_exchanges.held;
-      return true;
-    }
-    MakeCurrent(source);
+  if (source->content && plain && source->content->GetTexture() == target->texture &&
+      target->red_blue_swapped == swap_red_blue) {
+    ++g_exchanges.held;
+    return true;
   }
-  // Another target's content in the image about to be written.
+  // A target's content in the image about to be written.
   if (HostTarget* holder = g_targets.HolderOf(target->texture)) MakeCurrent(holder);
-  if (!plain || clear.on || g_frames_presented < source->copies_until) return false;
+  // The image in another texture already: that one is copied, and the target keeps its content there.
+  if (!plain || clear.on || source->content) return false;
+  if (auto it = source->copies_until.find(target->address); it != source->copies_until.end()) {
+    if (g_frames_presented < it->second) return false;
+    source->copies_until.erase(it);
+  }
   // The whole target; or one tile of a tiled pass, drawn once for all of them (D60), each of which the game resolves.
   bool whole = from.x == 0 && from.y == 0 && from.width == source->width && from.height == source->height;
   if (!whole && g_tiling && g_tile_width && g_tile_height) {
@@ -1746,6 +1883,8 @@ bool ExchangeResolve(HostTarget* source, ResolvedTexture* target, const Blitter:
   }
   if (!whole || !target->ExchangeImage(*source, swap_red_blue)) return false;
   source->content = target->ImageView();
+  source->content_address = target->address;
+  source->content_antialiased = false;
   ++g_exchanges.given;
   return true;
 }
@@ -1921,7 +2060,6 @@ void ExecuteResolve(const Command& c) {
     }
     source = alias;
     copied = from = a;
-    MakeCurrent(source);  // D-next-13
   }
   // Then on the host: the source at its scale (the render scale, D37; the reduced one in an upscaled view,
   // D49; a shadow map's, D92; 1 for a native one, D127), the destination at its own (the render scale, the shadow
@@ -1969,14 +2107,41 @@ void ExecuteResolve(const Command& c) {
   Blitter::Source kind = source->depth ? (source->samples > 1 ? Blitter::Source::kDepthMsaa : Blitter::Source::kDepth)
                                        : (source->samples > 1 ? Blitter::Source::kColorMsaa : Blitter::Source::kColor);
   if (scaled) kind = source->depth ? Blitter::Source::kDepthScaled : Blitter::Source::kColorBox;
-  const bool antialiases = g_aa.mode() != Antialiasing::Mode::kOff && c.scene_caller && slice == 0;
-  if (!ExchangeResolve(source, target, copied, from, to,
-                       !scaled && !source->depth && !cube && !volume && slices == 1 && slice == 0 &&
-                           !options.float_7e3 && options.scale == 1.0f && !antialiases,
-                       options.swap_red_blue)) {
+  // The copy of the finished scene (the profile's scene_resolve_caller), of the game's output size (D65), is antialiased
+  // (D41): not in the middle of the scene (the profile's skipped outer callers, D185), nor a second one of the frame with
+  // scene_resolve_once (D94).
+  if (antialiased_before) g_scene_antialiased = true;
+  bool antialiases = false;
+  if (g_aa.mode() != Antialiasing::Mode::kOff && c.scene_caller && slice == 0 && !antialiased_before &&
+      target->guest_width == g_profile->output_width && target->guest_height == g_profile->output_height) {
+    const auto& skip = g_profile->scene_resolve_skip_outer_callers;
+    if (c.outer_caller && std::find(skip.begin(), skip.end(), c.outer_caller) != skip.end()) {
+      ++g_aa_skipped_mid_scene;
+    } else if (g_profile->scene_resolve_once && g_scene_antialiased) {
+      ++g_aa_skipped_once;
+    } else {
+      antialiases = true;
+    }
+  }
+  // D-next-20: SMAA in place needs no copy of the image, so the scene's too can be the target's, given; FXAA reads the
+  // target and writes the texture, its pass being the copy.
+  const bool plain = !scaled && !source->depth && !cube && !volume && slices == 1 && slice == 0 && !options.float_7e3 &&
+                     options.scale == 1.0f;
+  const bool exchanged =
+      ExchangeResolve(source, target, copied, from, to, plain && (!antialiases || g_aa.in_place()), options.swap_red_blue);
+  const bool antialiases_from_source =
+      antialiases && !exchanged && g_aa.from_source() && plain && !options.swap_red_blue && !target->red_blue_swapped &&
+      source->samples == 1 && from.x == 0 && from.y == 0 && to.x == 0 && to.y == 0 && from.width == source->width &&
+      from.height == source->height && to.width == target->width && to.height == target->height;
+  if (!exchanged && !antialiases_from_source) {
+    // D-next-20: a copy of a whole target keeps its red and blue, so that the image can be given back.
+    if (g_fast_restores && plain && !antialiases && to.x == 0 && to.y == 0 && to.width == target->width &&
+        to.height == target->height) {
+      target->SetRedBlueSwapped(options.swap_red_blue);
+    }
     target_view = target->SliceView(slice);
     options.swap_red_blue ^= target->red_blue_swapped;
-    Record([srv = source->srv, kind, from, view = target_view, to, options](IDeviceContext* context) {
+    Record([srv = source->ContentView(), kind, from, view = target_view, to, options](IDeviceContext* context) {
       g_blit.Copy(context, srv, kind, from, view, to, options);
     });
   }
@@ -1987,7 +2152,10 @@ void ExecuteResolve(const Command& c) {
   // it went unused while the pairs were reduced has not been fetched yet either.
   const bool pair_words = target->reduced || (g_pair_views && width == g_profile->output_width &&
                                               height == g_profile->output_height);
-  if (source->depth && (target->read_packed || pair_words) && !scaled && !cube && source->stencil_srv) {
+  const bool words_unread = target->restored_frame && !target->packed_read &&
+                            g_frames_presented + 1 - target->restored_frame <= kRestoredFrames;
+  if (source->depth && words_unread) target->packed_written = false;
+  if (source->depth && (target->read_packed || pair_words) && !words_unread && !scaled && !cube && source->stencil_srv) {
     if (ITextureView* packed = target->PackedSliceView(g_device->device(), slice)) {
       Blitter::Options packed_options;
       packed_options.stencil = source->stencil_srv;
@@ -2025,28 +2193,24 @@ void ExecuteResolve(const Command& c) {
       g_hudless_this_frame = true;
     }
   }
-  // The copy of the finished scene (the profile's scene_resolve_caller): antialiased in place (D41).
-  // It is of the game's output size (D65).
-  if (antialiased_before) g_scene_antialiased = true;
-  if (g_aa.mode() != Antialiasing::Mode::kOff && c.scene_caller && slice == 0 && !antialiased_before &&
-      target->guest_width == g_profile->output_width && target->guest_height == g_profile->output_height) {
-    // D185: a copy in the middle of the scene (the profile's skipped outer callers), or a second copy of the frame
-    // with scene_resolve_once (D94), is left as it is.
-    const auto& skip = g_profile->scene_resolve_skip_outer_callers;
-    if (c.outer_caller && std::find(skip.begin(), skip.end(), c.outer_caller) != skip.end()) {
-      ++g_aa_skipped_mid_scene;
-    } else if (g_profile->scene_resolve_once && g_scene_antialiased) {
-      ++g_aa_skipped_once;
-    } else {
-      PassScope pass(PassTimer::kAntialiasing);
-      Record([texture = target->texture, view = target->SliceView(slice)](IDeviceContext* context) {
-        g_aa.Apply(context, texture, view);
-      });
-      g_scene_antialiased = true;
-    }
+  if (antialiases && exchanged && source->content_antialiased) antialiases = false;
+  if (antialiases) {
+    if (exchanged) source->content_antialiased = true;
+    PassScope pass(PassTimer::kAntialiasing);
+    Record([image = Antialiasing::Image{target->texture, target->SliceView(slice), target->srv, target->ImageView()},
+            source = antialiases_from_source ? source->ContentView() : nullptr](IDeviceContext* context) {
+      g_aa.Apply(context, image, source);
+    });
+    g_scene_antialiased = true;
   }
   if (g_draw) g_draw->TargetsChanged();
   g_resolved.Touch(target, ResolveGuestBytes(c.fetch[0], c.fetch[5], format, width, height, slices, cube, volume));
+  // D-next-20: the depth the target holds is this resolve's.
+  if (source->depth && !scaled && source->samples == 1 && !source->pending_clear.on && from.x == 0 && from.y == 0 &&
+      to.x == 0 && to.y == 0 && from.width == source->width && from.height == source->height &&
+      to.width == target->width && to.height == target->height) {
+    source->depth_taken_by = target->last_resolve;
+  }
   ++g_stats.resolves;
 }
 
@@ -2403,7 +2567,7 @@ void UpscaleScene() {
       Blitter::Rect from{0, 0, g_scene_color->width, g_scene_color->height}, to{0, 0, output->width, output->height};
       Record([texture = g_scene_color->texture, view = g_scene_color->view, srv = g_scene_color->srv,
               target = output->view, from, to, antialias](IDeviceContext* context) {
-        if (antialias) g_scene_aa.Apply(context, texture, view);
+        if (antialias) g_scene_aa.Apply(context, {texture, view, srv, srv});
         if (!g_scene_scaling.Apply(context, g_blit, srv, from.width, from.height, target, to)) {
           g_blit.Copy(context, srv, Blitter::Source::kColorScaled, from, target, to);
         }
@@ -2462,12 +2626,15 @@ void ComposePicture(ITextureView* srv, uint32_t width, uint32_t height, const Re
   const uint32_t hidden_rows = g_device->HiddenRows();
   auto window = g_device->swap_chain()->GetDesc();
   window.Height -= hidden_rows;
+  static constexpr float black[4] = {0, 0, 0, 1};
   auto clear = [&] {
-    const float black[4] = {0, 0, 0, 1};
     context->SetRenderTargets(1, &target, nullptr, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
     context->ClearRenderTarget(target, black, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
   };
-  if (srv && hidden_rows) clear();
+  // Only the row: clearing the whole image costs an Intel UHD Graphics 630 as much as drawing it (D-next-20).
+  if (srv && hidden_rows) {
+    g_blit.FillColor(context, target, {0, int32_t(window.Height), window.Width, hidden_rows}, black);
+  }
   if (srv && width == window.Width && height == window.Height && !g_scaling.active() &&
       GetSettings().present_one_pass.Get() &&
       g_gamma.ApplyInto(context, g_blit, srv, width, height, format, swizzle, undrawn_columns, undrawn_rows, target)) {
@@ -2503,7 +2670,7 @@ void ComposePicture(ITextureView* srv, uint32_t width, uint32_t height, const Re
   g_present_area[2] = int32_t(to.width);
   g_present_area[3] = int32_t(to.height);
   // Only where the picture leaves bars (D-next-16).
-  if (!hidden_rows && (to.width < window.Width || to.height < window.Height)) clear();
+  if (to.width < window.Width || to.height < window.Height) clear();
   // FSR 1, NIS or CAS (D115) take the image after the gamma ramp, its swizzle applied; the stretch otherwise.
   if (gamma_applied && g_scaling.Apply(context, g_blit, source, width, height, target, to)) return;
   g_blit.Copy(context, source, Blitter::Source::kColorScaled, from, target, to, options);
@@ -3343,7 +3510,7 @@ bool Initialize(const Profile& profile, GpuHooks* graphics, void* native_window,
     REXLOG_WARN("[native_x_renderer] occlusion queries not measured (no device support)");
   }
   // The guest's display gamma ramp (D36); without it the front buffer is presented as it is.
-  g_gamma.Initialize(device->device(), graphics);
+  g_gamma.Initialize(device->device(), graphics, GetSettings().fast_gamma.Get());
   // The SDK's dialogs (D75): without them a game that asks for text (GRAW's new game) waits on a black screen.
   if (!g_overlay.Initialize(device->device(), device->swap_chain()->GetDesc().ColorBufferFormat)) {
     REXLOG_WARN("[native_x_renderer] the SDK's dialogs cannot be drawn (no overlay pipeline)");
@@ -3573,11 +3740,11 @@ bool Initialize(const Profile& profile, GpuHooks* graphics, void* native_window,
       REXLOG_INFO("[native_x_renderer] antialiasing: off, the game's profile names no scene resolve");
       mode = Antialiasing::Mode::kOff;
     }
-    g_aa.Initialize(device->device(), mode);
+    g_aa.Initialize(device->device(), mode, GetSettings().fast_antialiasing.Get());
     // D174: where the upscale point is the copy antialiased, the reduced image is antialiased before the filter.
     if (g_spatial && g_auto_views && mode != Antialiasing::Mode::kOff &&
         profile.upscale_resolve_caller == profile.scene_resolve_caller) {
-      g_scene_aa.Initialize(device->device(), mode);
+      g_scene_aa.Initialize(device->device(), mode, GetSettings().fast_antialiasing.Get());
       REXLOG_INFO("[native_x_renderer] antialiasing ({}) on the main 3D view's reduced image, before it is scaled up "
                   "(D174)",
                   Antialiasing::ModeName(mode));
@@ -3590,6 +3757,9 @@ bool Initialize(const Profile& profile, GpuHooks* graphics, void* native_window,
               "(D-next-13): {}{}",
               g_exchange_resolves ? "on" : "off",
               g_exchange_resolves && profile.resolve_2_10_10_10_as_8_8_8_8 ? ", 2_10_10_10 textures as RGBA8" : "");
+  g_fast_restores = g_exchange_resolves && GetSettings().fast_restores.Get() &&
+                    std::any_of(profile.restore_shaders.begin(), profile.restore_shaders.end(),
+                                [](const RestoreShader& shader) { return shader.pixel_shader != 0; });
   g_submit_before_wait = GetSettings().submit_before_wait.Get();
   g_fast_filters = GetSettings().fast_filters.Get() &&
                    std::any_of(profile.filter_shaders.begin(), profile.filter_shaders.end(),
@@ -4057,6 +4227,13 @@ void ExecuteFrameEnd(const Command& c) {
                   frame, g_exchanges.given, g_exchanges.held, g_exchanges.returned, g_exchanges.clears,
                   g_exchanges.cleared);
       g_exchanges = {};
+    }
+    if (g_fast_restores) {
+      REXLOG_INFO("[native_x_renderer] renderer: frame {}: since the last line (D-next-20): pictures put back: {} given, {} "
+                  "copied, {} left to the game's shader; depths: {} left in place, {} copied",
+                  frame, g_restores.given, g_restores.copied, g_restores.left, g_restores.depths_kept,
+                  g_restores.depths_copied);
+      g_restores = {};
     }
     if (g_fast_filters) {
       REXLOG_INFO("[native_x_renderer] renderer: frame {}: since the last line (D-next-14): {} filter draws done with {} "

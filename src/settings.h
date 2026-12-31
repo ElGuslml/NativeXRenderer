@@ -379,6 +379,20 @@ class Settings final : public rex::SettingOwner {
               "The game's blurs and reductions of a texture that its profile names are done with fewer reads: two "
                     "neighboring texels with one bilinear read between them (D-next-14). The same sum, give or take the "
                     "filter's rounding; at render scale 1. false: with the game's own shaders");
+  // aa.cpp
+  REX_SETTING(bool, fast_antialiasing, true,
+              "SMAA and FXAA without copies of the image, SMAA's last passes over the pixels at an edge alone (D-next-20, read at "
+                    "startup). The same picture for less GPU time. false: as before");
+  // renderer.cpp
+  REX_SETTING(bool, fast_restores, true,
+              "The game's draws that only put back a picture a copy took, which its profile names, are done by giving the image "
+                    "back, and the depth they put back is left where it is while nothing has changed it (D-next-20; with "
+                    "exchange_resolves). The same picture for less GPU time. false: with the game's own shaders");
+  // gamma.cpp
+  REX_SETTING(bool, fast_gamma, true,
+              "The game's 256-entry gamma ramp computed as a curve instead of read from a table, where one is at most 0.8 of 255 "
+                    "away from it (D-next-20, read at startup): for less GPU time, some levels are the next one of 255. "
+                    "false: read from the table");
   // renderer.cpp
   REX_SETTING(bool, submit_before_wait, true,
               "Where the display is slow to free an image for the next frame, the frame drawn so far goes to the GPU before "
@@ -541,6 +555,9 @@ inline constexpr struct {
     {"native_x_renderer_present_one_pass", "native_x_renderer.present_one_pass"},
     {"native_x_renderer_exchange_resolves", "native_x_renderer.exchange_resolves"},
     {"native_x_renderer_fast_filters", "native_x_renderer.fast_filters"},
+    {"native_x_renderer_fast_antialiasing", "native_x_renderer.fast_antialiasing"},
+    {"native_x_renderer_fast_restores", "native_x_renderer.fast_restores"},
+    {"native_x_renderer_fast_gamma", "native_x_renderer.fast_gamma"},
     {"native_x_renderer_submit_before_wait", "native_x_renderer.submit_before_wait"},
     {"native_x_renderer_integrated_present", "native_x_renderer.integrated_present"},
     {"native_x_renderer_upscale_late", "native_x_renderer.upscale_late"},

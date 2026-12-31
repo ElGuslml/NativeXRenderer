@@ -179,6 +179,20 @@ HostTarget* RenderTargets::FindColorOverDepth(const GuestSurface& s, Kind kind, 
   return found;
 }
 
+HostTarget* RenderTargets::FindDepthUnderColor(const GuestSurface& s, Kind kind) {
+  if (!s || s.depth || s.msaa()) return nullptr;
+  HostTarget* found = nullptr;
+  Key from{SurfaceTuple{true, s.edram_base(), s.pitch(), 0, 0, 0, 0}, Kind::kRender};
+  for (auto it = targets_.lower_bound(from); it != targets_.end(); ++it) {
+    const SurfaceTuple& t = std::get<0>(it->first);
+    if (std::get<1>(t) != s.edram_base() || std::get<2>(t) != s.pitch() || std::get<3>(t) != 0) break;
+    HostTarget& target = it->second;
+    if (std::get<1>(it->first) != kind || !target.texture) continue;
+    if (!found || target.written > found->written) found = &target;
+  }
+  return found;
+}
+
 HostTarget* RenderTargets::Find(const GuestSurface& s, Kind kind) {
   if (!s) return nullptr;
   auto it = targets_.find(Key{SurfaceKey(s), kind});
@@ -328,6 +342,21 @@ bool ResolvedTexture::ExchangeImage(HostTarget& target, bool swap_red_blue) {
   return true;
 }
 
+bool ResolvedTexture::SetRedBlueSwapped(bool swapped) {
+  if (red_blue_swapped == swapped) return true;
+  if (cube || volume || slices != 1 || !SliceView(0)) return false;
+  if (!image_.texture) {
+    image_.texture = texture;
+    image_.target = slice_views_[0];
+  }
+  if (!image_.MakeViews(swapped)) return false;
+  slice_0_ = swapped ? image_.swapped_flat : image_.flat;
+  srv = slice_0_;
+  array_view_ = swapped ? image_.swapped_array : image_.array;
+  red_blue_swapped = swapped;
+  return true;
+}
+
 HostTarget* RenderTargets::HolderOf(const ITexture* image) {
   for (auto& [key, target] : targets_) {
     if (target.content && target.content->GetTexture() == image) return &target;
@@ -463,6 +492,7 @@ void ResolvedTextures::ApplyInvalidations() {
 void ResolvedTextures::Touch(ResolvedTexture* texture, uint32_t guest_bytes) {
   ApplyInvalidations();  // what happened before this resolve
   texture->last_resolve = ++counter_;
+  texture->put_back = texture->image_given_back = false;
   ++generation_;
   texture->last_used = frame_;
   texture->last_resolve_frame = frame_;

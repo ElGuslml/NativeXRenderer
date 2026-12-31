@@ -250,6 +250,50 @@ bool TexturesReadable(const BindingSet& set) {
 constexpr double kCameraMotionPx = 0.1;
 constexpr uint32_t kLeaderVotes = 8;
 
+// D146: the bits of a system constant word that a shader reads. A draw leaves the signs, swizzles, scale bits and byte
+// orders of what its shaders do not use as the last draw set them (FillSystemConstants); masked, they make no variant.
+uint32_t PixelWordMask(const rg::SPIRVShader& shader, uint32_t word) {
+  using Constants = Translator::SystemConstants;
+  constexpr uint32_t kScaled = offsetof(Constants, textures_resolution_scaled) / 4;
+  constexpr uint32_t kSigns = offsetof(Constants, texture_swizzled_signs) / 4;
+  constexpr uint32_t kSwizzles = offsetof(Constants, texture_swizzles) / 4;
+  constexpr uint32_t kResultsScaled = offsetof(Constants, texture_results_scaled) / 4;  // D-next-15
+  constexpr uint32_t k3D = offsetof(Constants, textures_3d) / 4;                          // D-next-20
+  const uint32_t used = shader.GetUsedTextureMaskAfterTranslation();
+  if (word == kScaled || word == kResultsScaled || word == k3D) return used;
+  uint32_t mask = 0;
+  if (word >= kSigns && word < kSigns + std::size(Constants{}.texture_swizzled_signs)) {
+    for (uint32_t j = 0; j < 4; ++j) mask |= (used >> (4 * (word - kSigns) + j) & 1) ? 0xFFu << (8 * j) : 0;
+    return mask;
+  }
+  if (word >= kSwizzles && word < kSwizzles + std::size(Constants{}.texture_swizzles)) {
+    for (uint32_t j = 0; j < 2; ++j) mask |= (used >> (2 * (word - kSwizzles) + j) & 1) ? 0xFFFu << (12 * j) : 0;
+    return mask;
+  }
+  return UINT32_MAX;  // the flags, the alpha to coverage and the color exponent bias: whole
+}
+
+uint32_t VertexWordMask(const rg::SPIRVShader& shader, uint32_t word) {
+  using Constants = Translator::SystemConstants;
+  constexpr uint32_t kFlags = offsetof(Constants, flags) / 4;
+  constexpr uint32_t kEndians = offsetof(Constants, vertex_fetch_endians) / 4;
+  if (word == kFlags) {
+    return Translator::kSysFlagComputeOrPrimitiveVertexIndexLoad |
+           Translator::kSysFlagComputeOrPrimitiveVertexIndexLoad32Bit |
+           Translator::kSysFlagComputeOrPrimitiveVertexIndexReset | Translator::kSysFlagXYDividedByW |
+           Translator::kSysFlagZDividedByW | Translator::kSysFlagWNotReciprocal;
+  }
+  if (word < kEndians) return UINT32_MAX;
+  // 16 vertex fetch constants a word.
+  const uint32_t first = (word - kEndians) * 16;
+  const auto& used = shader.GetConstantRegisterMap().vertex_fetch_bitmap;
+  uint32_t mask = 0;
+  for (uint32_t j = 0; j < 16 && first < 32 * std::size(used); ++j) {
+    mask |= (used[first / 32] >> (first % 32 + j) & 1) ? 0b11u << (2 * j) : 0;
+  }
+  return mask;
+}
+
 }  // namespace
 
 // A main view draw that moved, kept for DrawObjectMotion (D48).
@@ -285,6 +329,7 @@ bool DrawPath::Initialize(Device& device, rg::RegisterFile& registers, ResolvedT
   IRenderDevice* render_device = device.device();
   IDeviceContext* context = device.context();
 
+  static_assert(GuestMemory::kZeros >= rg::SPIRVShaderTranslator::kSharedMemoryZeroDwords * 4);
   memory_ = std::make_unique<GuestMemory>(*internal::Guest().memory, *internal::Guest().watch, render_device,
                                           device.queue());
   if (!memory_->Initialize()) return false;
@@ -544,15 +589,16 @@ void DrawPath::EndAheadWindow() {
 }
 
 bool DrawPath::Overwrites(const StateTracker::Program& vertex_program, const StateTracker::Program& pixel_program,
-                          std::span<const Copy> copies, const HostTarget& target, bool depth_bound) {
-  // At another scale than 1 the host has pixels the guest's edges do not reach (D-next-11).
-  if (target.depth || target.samples != 1 || target.scale.x != 1.0f || target.scale.y != 1.0f) return false;
+                          std::span<const Copy> copies, const HostTarget& target, bool depth_bound, uint32_t index) {
+  // At another scale than 1 too: the squares of all the guest's pixels hold all the host's (a rectangle drawn half a pixel
+  // off, D-next-11, does not cover the first ones whole, so it is refused).
+  if (target.depth || target.samples != 1) return false;
   const rg::RegisterFile& regs = *registers_;
   const uint32_t count = regs.Get<reg::VGT_DRAW_INITIATOR>().num_indices;
   if ((count != 3 && count != 4) || regs.Get<reg::RB_MODECONTROL>().edram_mode != xenos::EDRAMMode::kColorDepth) {
     return false;
   }
-  const auto blend = regs.Get<reg::RB_BLENDCONTROL>(reg::RB_BLENDCONTROL::kRTRegisterIndices[0]);
+  const auto blend = regs.Get<reg::RB_BLENDCONTROL>(reg::RB_BLENDCONTROL::kRTRegisterIndices[index]);
   if (blend.color_srcblend != xenos::BlendFactor::kOne || blend.color_destblend != xenos::BlendFactor::kZero ||
       blend.color_comb_fcn != xenos::BlendOp::kAdd || blend.alpha_srcblend != xenos::BlendFactor::kOne ||
       blend.alpha_destblend != xenos::BlendFactor::kZero || blend.alpha_comb_fcn != xenos::BlendOp::kAdd ||
@@ -565,7 +611,7 @@ bool DrawPath::Overwrites(const StateTracker::Program& vertex_program, const Sta
   const rg::SPIRVShader* vertex_shader = FindShader(xenos::ShaderType::kVertex, vertex_program, nullptr);
   const rg::SPIRVShader* pixel_shader = FindShader(xenos::ShaderType::kPixel, pixel_program, nullptr);
   if (!vertex_shader || !pixel_shader || pixel_shader->DoesKillPixels() ||
-      (draw_util::GetNormalizedColorMask(regs, pixel_shader->GetWritesColorTargets()) & 0xF) != 0xF) {
+      (draw_util::GetNormalizedColorMask(regs, pixel_shader->GetWritesColorTargets()) >> (4 * index) & 0xF) != 0xF) {
     return false;
   }
   // The vertices are read from the guest's memory, which the game may have reused since an inline draw: only while it
@@ -589,6 +635,7 @@ bool DrawPath::Overwrites(const StateTracker::Program& vertex_program, const Sta
 }
 
 bool DrawPath::FilterPass(const FilterShader& filter, const HostTarget& target, TextureFilter::Pass& pass) {
+  if (target.scale.x != 1.0f || target.scale.y != 1.0f) return false;
   const rg::RegisterFile& regs = *registers_;
   const auto color_info = regs.Get<reg::RB_COLOR_INFO>(reg::RB_COLOR_INFO::kRTRegisterIndices[0]);
   if (color_info.color_format != xenos::ColorRenderTargetFormat::k_8_8_8_8 || color_info.color_exp_bias) return false;
@@ -656,6 +703,64 @@ bool DrawPath::FilterPass(const FilterShader& filter, const HostTarget& target, 
   pass.swizzle = swizzle;
   pass.alpha_zero = filter.alpha_zero;
   resolved_->MarkUsed(const_cast<ResolvedTexture*>(texture));
+  return true;
+}
+
+bool DrawPath::RestorePass(const RestoreShader& shader, const HostTarget& target, Restore& restore) {
+  const rg::RegisterFile& regs = *registers_;
+  const auto color_info = regs.Get<reg::RB_COLOR_INFO>(reg::RB_COLOR_INFO::kRTRegisterIndices[shader.color_target]);
+  if (color_info.color_format != xenos::ColorRenderTargetFormat::k_8_8_8_8 || color_info.color_exp_bias) return false;
+  // The picture: a texture a resolve wrote, as big as the target on the guest and on the host, read as plain colors.
+  const xenos::TextureFetch fetch = regs.GetTextureFetch(shader.color_fetch);
+  if (fetch.type != xenos::FetchConstantType::kTexture || fetch.dimension != xenos::DataDimension::k2DOrStacked ||
+      fetch.stacked || fetch.num_format || fetch.exp_adjust) {
+    return false;
+  }
+  ResolvedTexture* color = const_cast<ResolvedTexture*>(textures_->Resolved(fetch));
+  if (!color || !color->srv || color->cube || color->volume || color->slices != 1 || color->shadow || color->reduced ||
+      color->width != target.width || color->height != target.height ||
+      color->guest_width != target.guest_width || color->guest_height != target.guest_height ||
+      color->guest_width != fetch.size_2d.width + 1 || color->guest_height != fetch.size_2d.height + 1 ||
+      color->format != target.format) {
+    return false;
+  }
+  constexpr uint32_t kRgba = 0 | 1 << 3 | 2 << 6 | 3 << 9, kBgra = 2 | 1 << 3 | 0 << 6 | 3 << 9;
+  uint32_t swizzle = 0;
+  uint8_t signs = 0;
+  textures_->HostSwizzle(shader.color_fetch, fetch, swizzle, signs);
+  if (signs || (swizzle != kRgba && swizzle != kBgra)) return false;
+  if (!shader.by_position) {
+    double coordinates[4];
+    if (!extent_estimator_ || !extent_estimator_->GetCoverageCoordinates(0, coordinates) ||
+        std::abs(coordinates[0]) > 1e-6 || std::abs(coordinates[1] * target.guest_width - 1.0) > 1e-6 ||
+        std::abs(coordinates[2]) > 1e-6 || std::abs(coordinates[3] * target.guest_height - 1.0) > 1e-6) {
+      return false;
+    }
+  }
+  restore = {};
+  if (shader.alpha_constant >= 0) {
+    if (shader.alpha_constant > 255) return false;
+    const float* constants = reinterpret_cast<const float*>(&regs.values[rg::XE_GPU_REG_SHADER_CONSTANT_256_X]);
+    restore.alpha = constants[4 * shader.alpha_constant + 3];
+    if (!(restore.alpha >= 0.0f && restore.alpha <= 1000.0f)) return false;
+  }
+  if (shader.depth_fetch >= 0) {
+    const xenos::TextureFetch words = regs.GetTextureFetch(uint32_t(shader.depth_fetch));
+    ResolvedTexture* depth = words.type == xenos::FetchConstantType::kTexture
+                                 ? resolved_->FindNewest(words.base_address << 12, false)
+                                 : nullptr;
+    const auto format = depth ? xenos::TextureFormat(depth->guest_format) : xenos::TextureFormat::k_8_8_8_8;
+    if (!depth || !depth->srv || depth->shadow || depth->slices != 1 || words.format != xenos::TextureFormat::k_8_8_8_8 ||
+        (format != xenos::TextureFormat::k_24_8 && format != xenos::TextureFormat::k_24_8_FLOAT) ||
+        depth->width != target.width || depth->height != target.height) {
+      return false;
+    }
+    restore.depth = depth;
+    resolved_->MarkUsed(depth);
+  }
+  restore.color = color;
+  restore.swap_red_blue = swizzle == kBgra;
+  resolved_->MarkUsed(color);
   return true;
 }
 
@@ -1147,6 +1252,7 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
       xenos::VertexFetch fetch = regs.GetVertexFetch(i * 32 + bit);
       if (fetch.type != xenos::FetchConstantType::kVertex) continue;
       if (!first_vertex_address) first_vertex_address = fetch.address;
+      system_constants_.SetVertexFetchEndian(i * 32 + bit, fetch.endian);  // the SDK's fast vertex shaders (D-next-20)
       if (request_vertices) memory_->RequestRange(fetch.address << 2, fetch.size << 2);
     }
   }
@@ -1175,10 +1281,11 @@ bool DrawPath::DrawInternal(const StateTracker::Program& vertex_program, const S
                    sized->scale,
                    textures_kept};
   FillSystemConstants(draw);
-  // D146: the pipeline with the pixel shader specialized to those constants, once compiled.
+  // D146: the pipeline with the shaders specialized to those constants, once compiled.
   IPipelineState* pso = pipeline->pso;
-  if (pixel_shader && shaders_->specialize() && pipeline->signature && !pipeline->motion) {
-    pso = ChoosePipeline(*pipeline, state, *pixel_shader, pixel_modification_value);
+  if (shaders_->specialize() && pipeline->signature && !pipeline->motion) {
+    pso = ChoosePipeline(*pipeline, state, {vertex_shader, pixel_shader},
+                         {vertex_modification.value, pixel_modification_value});
   }
   {
     MappedBuffer map(queue, system_constants_buffer_);
@@ -1799,45 +1906,43 @@ uint32_t DrawPath::DrawObjectMotion(ITextureView* motion, ITextureView* depth) {
   return drawn;
 }
 
-IPipelineState* DrawPath::ChoosePipeline(Pipeline& pipeline, const PipelineState& state, rg::SPIRVShader& pixel_shader,
-                                         uint64_t pixel_modification) {
+IPipelineState* DrawPath::ChoosePipeline(Pipeline& pipeline, const PipelineState& state,
+                                         const std::array<rg::SPIRVShader*, 2>& shaders,
+                                         const std::array<uint64_t, 2>& modifications) {
   if (pipeline.specializable < 0) return pipeline.pso;
   if (!pipeline.specializable) {
-    // The pipeline was made with the translation's host shader: its specializable words are known.
-    const std::vector<uint32_t>* words = shaders_->SpecializableWords(pixel_shader, pixel_modification);
-    if (!words) return pipeline.pso;
-    pipeline.specializable = words->empty() ? -1 : 1;
-    pipeline.specialized_words = words;
-    if (words->empty()) return pipeline.pso;
-    // Per word, the bits of the textures the shader samples: a draw leaves the others' signs, swizzles and scale bits
-    // as the last draw set them (FillSystemConstants), which the shader never reads; masked, they make no variant.
-    using Constants = Translator::SystemConstants;
-    const uint32_t used = pixel_shader.GetUsedTextureMaskAfterTranslation();
-    constexpr uint32_t kScaled = offsetof(Constants, textures_resolution_scaled) / 4;
-    constexpr uint32_t kSigns = offsetof(Constants, texture_swizzled_signs) / 4;
-    constexpr uint32_t kSwizzles = offsetof(Constants, texture_swizzles) / 4;
-    constexpr uint32_t kResultsScaled = offsetof(Constants, texture_results_scaled) / 4;  // D-next-15
-    for (uint32_t word : *words) {
-      uint32_t mask = UINT32_MAX;  // the flags and the color exponent bias: whole
-      if (word == kScaled || word == kResultsScaled) {
-        mask = used;
-      } else if (word >= kSigns && word < kSigns + std::size(Constants{}.texture_swizzled_signs)) {
-        mask = 0;
-        for (uint32_t j = 0; j < 4; ++j) mask |= (used >> (4 * (word - kSigns) + j) & 1) ? 0xFFu << (8 * j) : 0;
-      } else if (word >= kSwizzles && word < kSwizzles + std::size(Constants{}.texture_swizzles)) {
-        mask = 0;
-        for (uint32_t j = 0; j < 2; ++j) mask |= (used >> (2 * (word - kSwizzles) + j) & 1) ? 0xFFFu << (12 * j) : 0;
-      }
-      pipeline.specialized_masks.push_back(mask);
+    // The pipeline was made with the translations' host shaders: their specializable words are known.
+    for (size_t stage = 0; stage < shaders.size(); ++stage) {
+      if (!shaders[stage]) continue;
+      pipeline.specialized_words[stage] = shaders_->SpecializableWords(*shaders[stage], modifications[stage]);
+      if (!pipeline.specialized_words[stage]) return pipeline.pso;
     }
+    for (size_t stage = 0; stage < shaders.size(); ++stage) {
+      if (!pipeline.specialized_words[stage]) continue;
+      for (uint32_t word : *pipeline.specialized_words[stage]) {
+        pipeline.specialized_masks.push_back(stage ? PixelWordMask(*shaders[stage], word)
+                                                   : VertexWordMask(*shaders[stage], word));
+      }
+    }
+    pipeline.specializable = pipeline.specialized_masks.empty() ? -1 : 1;
+    if (pipeline.specializable < 0) return pipeline.pso;
   }
   ++stats_.specializable;
-  // The words' values as this draw has them, and their hash: the variant.
-  const std::vector<uint32_t>& words = *pipeline.specialized_words;
+  // The words' values as this draw has them, vertex shader first, and their hash: the variant.
   const uint32_t* constants = reinterpret_cast<const uint32_t*>(&system_constants_);
-  std::array<uint32_t, sizeof(Translator::SystemConstants) / sizeof(uint32_t)> values;
-  for (size_t i = 0; i < words.size(); ++i) values[i] = constants[words[i]] & pipeline.specialized_masks[i];
-  const uint64_t key = XXH3_64bits(values.data(), words.size() * sizeof(uint32_t));
+  std::array<uint32_t, 2 * sizeof(Translator::SystemConstants) / sizeof(uint32_t)> values;
+  std::array<size_t, 3> first{};
+  for (size_t stage = 0; stage < shaders.size(); ++stage) {
+    size_t count = first[stage];
+    if (pipeline.specialized_words[stage]) {
+      for (uint32_t word : *pipeline.specialized_words[stage]) {
+        values[count] = constants[word] & pipeline.specialized_masks[count];
+        ++count;
+      }
+    }
+    first[stage + 1] = count;
+  }
+  const uint64_t key = XXH3_64bits(values.data(), first[2] * sizeof(uint32_t));
   Pipeline::Variant* variant = pipeline.last_variant;
   if (!variant || pipeline.last_variant_key != key) {
     auto it = pipeline.variants.find(key);
@@ -1851,14 +1956,25 @@ IPipelineState* DrawPath::ChoosePipeline(Pipeline& pipeline, const PipelineState
   }
   if (variant->failed) return pipeline.pso;
   if (!variant->pso) {
-    // Its shader first (a worker makes it), then its pipeline (DiligentCore's threads compile it).
-    bool pending = false;
-    IShader* shader = shaders_->GetSpecializedShader(pixel_shader, pixel_modification, key, values.data(), pending);
-    if (!shader) {
-      if (!pending) variant->failed = true;
-      return pipeline.pso;
+    // Its shaders first (workers make them), then its pipeline (DiligentCore's threads compile it).
+    PipelineState specialized = state;
+    bool any_pending = false;
+    for (size_t stage = 0; stage < shaders.size(); ++stage) {
+      const size_t bytes = (first[stage + 1] - first[stage]) * sizeof(uint32_t);
+      if (!bytes) continue;
+      const uint32_t* stage_values = values.data() + first[stage];
+      bool pending = false;
+      IShader* shader = shaders_->GetSpecializedShader(*shaders[stage], modifications[stage],
+                                                       XXH3_64bits(stage_values, bytes), stage_values, pending);
+      if (!shader && !pending) {
+        variant->failed = true;
+        return pipeline.pso;
+      }
+      any_pending |= pending;
+      (stage ? specialized.pixel_shader : specialized.vertex_shader) = shader;
     }
-    variant->pso = pipelines_->CreateVariant(state, shader);
+    if (any_pending) return pipeline.pso;
+    variant->pso = pipelines_->CreateVariant(specialized);
     if (!variant->pso) {
       variant->failed = true;
       return pipeline.pso;

@@ -11,6 +11,7 @@
 
 #include "gpu_hooks.h"
 
+#include <array>
 #include <cstdint>
 #include <optional>
 
@@ -28,7 +29,8 @@ class DisplayGamma {
  public:
   // False if the graphics system cannot report the ramp (SDK patch 0004 missing): Present then shows the
   // front buffer as it is.
-  bool Initialize(Diligent::IRenderDevice* device, GpuHooks* graphics);
+  // `curve` (D-next-20): the 256-entry table as a curve the shader computes, where one gives it.
+  bool Initialize(Diligent::IRenderDevice* device, GpuHooks* graphics, bool curve);
 
   // The front buffer (`width` × `height`, read through the guest texture `swizzle`, of the guest texture
   // format `guest_format`) through the current ramp, as a texture of the same size. nullptr if off.
@@ -45,6 +47,9 @@ class DisplayGamma {
 
  private:
   void Update(Diligent::IDeviceContext* context);
+  // D-next-20: the table's curve (the coefficients of the value's powers from the first on; black and white exact) into
+  // `curve_`, if its three channels are one and no entry of it is further than kCurveError away.
+  void FitCurve();
   bool RampOptions(uint32_t guest_format, uint32_t width, uint32_t height, uint32_t swizzle, BlitOptions& options);
 
   Diligent::IRenderDevice* device_ = nullptr;
@@ -52,6 +57,8 @@ class DisplayGamma {
   GammaRamp ramp_{};
   std::optional<uint64_t> uploaded_version_;
   std::optional<uint32_t> logged_format_;
+  bool curve_wanted_ = false;
+  std::optional<std::array<float, 6>> curve_;
   // Row 0: the 256-entry table; rows 1-3: the piecewise linear ramp's red, green and blue entries.
   Diligent::RefCntAutoPtr<Diligent::ITexture> ramp_texture_;
   Diligent::RefCntAutoPtr<Diligent::ITexture> target_;

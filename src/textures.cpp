@@ -7,6 +7,7 @@
 #include "guest_textures.h"
 #include "targets.h"
 
+#include <rex/logging/log_category.h>
 #include <rex/xenos/texture.h>
 
 #include <algorithm>
@@ -61,6 +62,13 @@ bool ReadsPackedWords(const ResolvedTexture& texture, const xenos::TextureFetch&
   auto guest_format = xenos::TextureFormat(texture.guest_format);
   return !cube && fetch.format == xenos::TextureFormat::k_8_8_8_8 &&
          (guest_format == xenos::TextureFormat::k_24_8 || guest_format == xenos::TextureFormat::k_24_8_FLOAT);
+}
+
+// D-next-20: a picture the library put back by giving its image is read again before the game resolves it anew.
+void LogReadAfterRestore(const ResolvedTexture& texture) {
+  REXLOG_INFO("[native_x_renderer] the {}x{} picture at {:#010x} is read again after its image was given back: "
+              "copied for a while (D-next-20)",
+              texture.guest_width, texture.guest_height, texture.address);
 }
 
 // Whether a fetch may read a resolved texture: of a texture, in a format a resolve writes (D70).
@@ -157,7 +165,7 @@ ITextureView* Textures::FindView(const xenos::TextureFetch& fetch, uint32_t fetc
     if (ResolvedTexture* texture = resolved_->FindNewest(fetch.base_address << 12, cube)) {
       if (ReadsPackedWords(*texture, fetch, cube)) {
         // Depth resolves into it write the words from now on; until then zero words, no stencil (D64).
-        texture->read_packed = true;
+        texture->read_packed = texture->packed_read = true;
         resolved_->MarkUsed(texture);
         if (texture->packed_written && texture->PackedArrayView()) {
           kind = 0;
@@ -165,8 +173,11 @@ ITextureView* Textures::FindView(const xenos::TextureFetch& fetch, uint32_t fetc
           return texture->PackedArrayView();
         }
         kind = 2;
+        // Not written because the library puts this depth back itself (D-next-20): D113 still takes it from the resolve.
+        if (texture->restored_frame) packed_address = texture->address;
         return placeholder_packed_->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE);
       }
+      if (texture->NoteRead()) LogReadAfterRestore(*texture);
       if (ITextureView* view = cube ? texture->CubeView() : texture->ArrayView()) {
         resolved_->MarkUsed(texture);
         kind = 0;
@@ -216,6 +227,7 @@ const ResolvedTexture* Textures::Resolved(const xenos::TextureFetch& fetch) {
   if (!flat || !MayReadResolve(fetch)) return nullptr;
   Sync();
   ResolvedTexture* texture = resolved_->FindNewest(fetch.base_address << 12, false);
+  if (texture && !ReadsPackedWords(*texture, fetch, false) && texture->NoteRead()) LogReadAfterRestore(*texture);
   return texture && texture->ArrayView() ? texture : nullptr;
 }
 

@@ -114,13 +114,21 @@ struct HostTarget {
   // counter, else 0 (D113).
   uint32_t words_from = 0;
   uint64_t words_from_resolve = 0;
+  // Depth targets: the resolve (ResolvedTexture::last_resolve) that took the depth it holds, all of it, while nothing has
+  // been drawn into it since; a clear that waits does not count until it is done. 0: none (D-next-20).
+  uint64_t depth_taken_by = 0;
 
   // D-next-13: a resolve gave this target's image to its destination instead of copying it, and left the target that
   // texture's older image. What the target holds is then in the image of this view, until a draw or a clear replaces it
   // whole or it is copied back (renderer.cpp's MakeCurrent).
   Diligent::RefCntAutoPtr<Diligent::ITextureView> content;
-  // An image given away that had to be copied back: until this frame the target's resolves copy.
-  uint32_t copies_until = 0;
+  uint32_t content_address = 0;  // the guest address of the texture that image was given to
+  bool content_antialiased = false;  // antialiased there since (D-next-20): the resolves that find it given do not again
+  // The textures (by guest address) an image given to had to be copied back from: until that frame the target's resolves
+  // into them copy.
+  std::map<uint32_t, uint32_t> copies_until;
+  // What to read the target's content from, when no clear waits.
+  Diligent::ITextureView* ContentView() const { return content ? content.RawPtr() : srv; }
   // D-next-13: a resolve's clear (D80) that waits: over the whole target or a part of it, in guest pixels, on top of
   // what the target holds.
   struct PendingClear {
@@ -173,6 +181,9 @@ class RenderTargets {
   // sample, written after `written` (the depth target's last write), the most recently written if several. A draw
   // into it wrote 32-bit words where the depth surface's are: the depth those words hold (D113). nullptr if none.
   HostTarget* FindColorOverDepth(const GuestSurface& depth, Kind kind, uint64_t written);
+  // The other way: the single-sampled depth target of `kind` at a single-sampled color surface's EDRAM base, with its
+  // pitch, the most recently written if several (D-next-20). nullptr if none.
+  HostTarget* FindDepthUnderColor(const GuestSurface& color, Kind kind);
   // The target whose content is in `image`, a resolved texture's (D-next-13). nullptr if none.
   HostTarget* HolderOf(const Diligent::ITexture* image);
   // A depth surface found to be a shadow map (D92), and whether one is: the uses that do not show it (a resolve
@@ -256,6 +267,22 @@ struct ResolvedTexture {
   // words, as RGBA8, here (D64).
   bool read_packed = false;
   bool packed_written = false;  // by the newest resolve into this texture
+  bool packed_read = false;     // a fetch read them since the library last put this depth back (D-next-20)
+  // The frame the library last put this picture or depth back in, counted from 1 (Profile::restore_shaders, D-next-20); 0:
+  // never.
+  uint32_t restored_frame = 0;
+  // The library put its picture back since its last resolve: by a copy, or by giving the image to the target, and then this
+  // texture holds something else until the next resolve. The image is given only after kUnreadRestores times in a row in
+  // which nothing read the texture in between (a menu may show one picture for many frames).
+  static constexpr uint32_t kUnreadRestores = 120;
+  bool put_back = false;
+  bool image_given_back = false;
+  uint32_t unread_restores = 0;
+  // A fetch reads the picture: whether its image was given away before.
+  bool NoteRead() {
+    if (put_back) unread_restores = 0;
+    return std::exchange(image_given_back, false);
+  }
   Diligent::ITextureView* PackedArrayView() const { return packed_array_view_; }
   // A render target view of one slice of the packed texture, which is created on first use.
   Diligent::ITextureView* PackedSliceView(Diligent::IRenderDevice* device, uint32_t slice);
@@ -263,11 +290,15 @@ struct ResolvedTexture {
   // D-next-13: takes the image of a color target of the same format and size and gives it this texture's (a 2D texture
   // of one slice), as a copy that swaps red and blue or not. False, with nothing changed, if a view could not be created.
   bool ExchangeImage(HostTarget& target, bool swap_red_blue);
+  // The image, about to be written whole, to hold red and blue the other way round than the texture, or not, its views
+  // set for that (D-next-20): a copy that swaps them then does not, and the image can go back to a target as it is. False,
+  // with nothing changed, if it is not a 2D texture of one slice or a view could not be created.
+  bool SetRedBlueSwapped(bool swapped);
   // The image has red and blue the other way round than the texture, whose views (`srv`, ArrayView) swap them: a copy
   // into it (SliceView) swaps them once more.
   bool red_blue_swapped = false;
   // The image as it is, for the target it came from (HostTarget::content).
-  Diligent::ITextureView* ImageView() const { return image_.flat; }
+  Diligent::ITextureView* ImageView() const { return image_.flat ? image_.flat.RawPtr() : srv; }
 
  private:
   friend class ResolvedTextures;
@@ -328,6 +359,7 @@ class ResolvedTextures {
   // Changes whenever what FindNewest returns may have changed (D83): a texture created, resolved to, invalidated or
   // freed.
   uint64_t generation() const { return generation_; }
+  void Changed() { ++generation_; }  // a texture's image or views replaced (D-next-20)
   // A fetch found no valid resolved texture at `address`: if a resolve wrote there and its texture was invalidated
   // (D70) or freed (D52) since, the draw reads the guest's memory, which no resolve wrote. Counted, and the first
   // such addresses logged: the diagnosis of a texture the game resolved once and still samples.

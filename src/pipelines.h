@@ -157,16 +157,18 @@ struct Pipeline {
   std::array<std::vector<uint32_t>, 2> sampler_indices;
   std::unordered_multimap<uint64_t, std::unique_ptr<BindingSet>> binding_sets;
   BindingSet* current_set = nullptr;
-  // D146: the pipeline with its pixel shader specialized to the system constant words a draw sets (ShaderCache::
+  // D146: the pipeline with its shaders specialized to the system constant words a draw sets (ShaderCache::
   // SpecializableWords), by the hash of their values: the same state and resource signature, so it draws with this
   // pipeline's binding sets and float constants; drawn with once compiled, this one until then.
   struct Variant {
     Diligent::RefCntAutoPtr<Diligent::IPipelineState> pso;
     bool ready = false, failed = false;
   };
-  int8_t specializable = 0;                            // 0 not known yet, 1 yes, -1 no
-  const std::vector<uint32_t>* specialized_words = nullptr;  // owned by the shader cache
-  std::vector<uint32_t> specialized_masks;  // per word, the bits of the textures the pixel shader samples
+  int8_t specializable = 0;  // 0 not known yet, 1 yes, -1 no
+  // Per stage (vertex, pixel), the words (owned by the shader cache; null without a shader), and in one list, vertex
+  // first, the bits of each that the shader reads: those of the textures it samples or the buffers it fetches from.
+  std::array<const std::vector<uint32_t>*, 2> specialized_words{};
+  std::vector<uint32_t> specialized_masks;
   std::unordered_map<uint64_t, Variant> variants;
   uint64_t last_variant_key = 0;
   Variant* last_variant = nullptr;
@@ -190,10 +192,9 @@ class PipelineCache {
   // Whether the pipeline can draw now: false while it compiles, and if it failed. The first call after
   // the compilation finished sets up its resources.
   bool Ready(Pipeline& pipeline);
-  // D146: a variant of a pipeline made with the resource signature: `state` (the pipeline's own) with this pixel
-  // shader, compiled asynchronously. Null if it could not be created.
-  Diligent::RefCntAutoPtr<Diligent::IPipelineState> CreateVariant(const PipelineState& state,
-                                                                  Diligent::IShader* pixel_shader);
+  // D146: a variant of a pipeline made with the resource signature: `state`, the pipeline's own but for the
+  // specialized shaders in it, compiled asynchronously. Null if it could not be created.
+  Diligent::RefCntAutoPtr<Diligent::IPipelineState> CreateVariant(const PipelineState& state);
   // Whether a variant has compiled (sets `ready`) or failed (sets `failed`, logged once).
   bool VariantReady(Pipeline::Variant& variant);
   uint32_t variant_count() const { return variant_count_; }

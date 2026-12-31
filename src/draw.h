@@ -64,6 +64,7 @@ class ResolvedTextures;
 class ShaderCache;
 class Textures;
 struct HostTarget;
+struct ResolvedTexture;
 
 // The draw in the registers writes its first color target with a blend other than One, Zero, Add (the guest's
 // RB_BLENDCONTROL; D69's host blend for alpha to coverage does not count): it shows what is behind it.
@@ -103,11 +104,22 @@ class DrawPath {
   // components: one triangle, rectangle or quad over all of it, its vertex shader run on the CPU for its three or four
   // vertices (the SDK's DrawExtentEstimator), with no blending, no discarded pixels and no depth or stencil test
   // (`depth_bound`: a depth surface is bound). False when that is not certain.
+  // `index`: the render target it is, when the draw has several.
   bool Overwrites(const StateTracker::Program& vertex_program, const StateTracker::Program& pixel_program,
-                  std::span<const Copy> copies, const HostTarget& target, bool depth_bound);
+                  std::span<const Copy> copies, const HostTarget& target, bool depth_bound, uint32_t index = 0);
   // D-next-14: right after Overwrites() said yes of a draw with a pixel shader the profile says is `filter`: the pass
   // that gives the same picture with fewer reads. False if what the draw reads or writes is not as that needs it.
   bool FilterPass(const FilterShader& filter, const HostTarget& target, TextureFilter::Pass& pass);
+  // D-next-20: right after Overwrites() said yes of a draw with a pixel shader the profile says is `shader`: what it puts
+  // back into `target`, the texture with the picture as big as it, and the one with the depth. False if what the draw reads
+  // or writes is not as that needs it.
+  struct Restore {
+    ResolvedTexture* color = nullptr;
+    ResolvedTexture* depth = nullptr;  // none without a depth
+    bool swap_red_blue = false;        // the draw writes them the other way round than the texture's view has them
+    float alpha = 1.0f;                // what it multiplies the alpha by
+  };
+  bool RestorePass(const RestoreShader& shader, const HostTarget& target, Restore& restore);
 
   // Uploads ahead (D98): a draw whose own requests copied (ending the render pass) calls `callback` before it
   // draws, which looks at the draws queued behind it: AddDrawRanges adds the guest memory ranges a draw reads as
@@ -301,10 +313,12 @@ class DrawPath {
   void PrepareStored();
   void SavePipelineCache();
   void FillSystemConstants(const DrawContext& draw);
-  // D146: the pipeline the draw binds: its variant for the pixel shader specialized to the system constants just
-  // filled, once compiled (requested on first use); the pipeline's own until then.
+  // D146: the pipeline the draw binds: its variant for the shaders specialized to the system constants just filled,
+  // once compiled (requested on first use); the pipeline's own until then. Per stage (vertex, pixel; no pixel shader
+  // in a draw that writes depth alone), the shader and its modification.
   Diligent::IPipelineState* ChoosePipeline(Pipeline& pipeline, const PipelineState& state,
-                                           rex::gpu::SPIRVShader& pixel_shader, uint64_t pixel_modification);
+                                           const std::array<rex::gpu::SPIRVShader*, 2>& shaders,
+                                           const std::array<uint64_t, 2>& modifications);
   // Keeps a draw that moved for DrawObjectMotion (D48).
   struct MotionDraw;
   void KeepMotionDraw(rex::gpu::SPIRVShader& vertex_shader, uint64_t vertex_modification,

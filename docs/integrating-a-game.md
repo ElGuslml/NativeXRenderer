@@ -153,6 +153,10 @@ Its offset, and the order of the dirty masks, change between XDK versions: read 
       texture (D-next-14). Read the shader's microcode for the constants with the offsets and the weights; the log's
       D-next-14 line says how many draws were taken and how many were left to the game's shader. If the scene's surface is
       2_10_10_10, `Profile::resolve_2_10_10_10_as_8_8_8_8` spares its copy, unless the game reads that alpha.
+- [ ] A game that copies its picture and later begins a frame by drawing that copy back over the whole screen (GH Warriors of Rock's split
+      render): `Profile::restore_shaders` names the pixel shader that does it, and the library gives the image back in place of the
+      draw, with the depth if it puts one back (D-next-20). The shader may only copy: one texel to its own pixel, the alpha times a
+      constant at most. The log's line says how many pictures were given back, how many copied and how many left to the game's shader.
 - [ ] Performance A/B against the Xenos path at the same spots, at 30 FPS for GPU load. Give both paths the
       same resolution on the command line: the game's options file may hold a render scale for the Xenos path
       (Kameo's first comparison had the Xenos path at 3× without noticing). Kameo's series (three outputs, both

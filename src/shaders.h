@@ -75,13 +75,14 @@ class ShaderCache {
   static constexpr uint32_t kMotionPreviousLocation = 30, kMotionCurrentLocation = 31;
   Diligent::IShader* GetMotionShader(rex::gpu::SPIRVShader& shader, uint64_t modification, bool& pending);
 
-  // D146: a pixel shader translation specialized to what a draw decides in the system constants per texture and per
-  // state: the flags, the textures at the render scale, the textures' signs and swizzles. The translations read them
-  // at run time and decode every texture component both ways (unsigned and signed views); fixed, the driver drops
-  // the paths not taken. Off with native_x_renderer_specialize (read at Initialize).
+  // D146: a translation specialized to what a draw decides in the system constants. For a pixel shader, per texture
+  // and per state: the flags, the textures at the render scale, the textures' signs and swizzles. The translations
+  // read them at run time and decode every texture component both ways (unsigned and signed views); fixed, the driver
+  // drops the paths not taken. For a vertex shader (D-next-20): the flags, and the byte order of the indices and of
+  // each vertex buffer. Off with native_x_renderer_specialize (read at Initialize).
   bool specialize() const { return specialize_; }
-  // The byte ranges of the system constants a specialization fixes.
-  static const std::vector<std::pair<uint32_t, uint32_t>>& SpecializedRanges();
+  // The byte ranges of the system constants a specialization of a stage's shaders fixes.
+  static const std::vector<std::pair<uint32_t, uint32_t>>& SpecializedRanges(bool vertex);
   // The dword indices in the system constants of the words in those ranges that a translation reads; nullptr while
   // its host shader is not ready (or it failed). Empty: nothing to specialize.
   const std::vector<uint32_t>* SpecializableWords(rex::gpu::SPIRVShader& shader, uint64_t modification);
@@ -113,7 +114,7 @@ class ShaderCache {
   struct HostShader {
     std::atomic<uint32_t> state{kPending};
     Diligent::RefCntAutoPtr<Diligent::IShader> shader;  // written by the worker before state
-    // D146: a pixel translation's specializable words (SpecializableWords), written by the worker before state.
+    // D146: a translation's specializable words (SpecializableWords), written by the worker before state.
     std::vector<uint32_t> specializable;
   };
   enum class JobKind : uint8_t { kTranslate, kMotion, kSpecialize };

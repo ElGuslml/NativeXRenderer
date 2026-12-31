@@ -84,6 +84,9 @@ class GuestMemory final : public rex::gpu::SharedMemory {
   ~GuestMemory() override;
 
   bool Initialize();
+  // D-next-20: bytes of zeros past the guest's memory, which the vertices outside their buffer are read from
+  // (SPIRVShaderTranslator::SetSharedMemoryZeros).
+  static constexpr uint32_t kZeros = 1024;
   // Every page of the guest memory read once through the view the mirror copies from (TranslatePhysical), on a thread
   // of its own, so that the copies find them mapped (D108).
   void MapAhead();

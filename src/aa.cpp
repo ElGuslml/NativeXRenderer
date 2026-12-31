@@ -3,6 +3,7 @@
 #include "aa.h"
 
 #include "glsl.h"
+#include "targets.h"
 
 #include <rex/logging/log_category.h>
 
@@ -105,6 +106,45 @@ void main() {
 constexpr const char* kFxaaVS = R"(
 void main() {
   FullScreen();
+}
+)";
+
+// D-next-20: SMAALumaEdgeDetectionPS's edges, texel by texel, for more pixels than have one: those whose neighbor to the
+// right or below has one at the border they share are kept too, with none of their own. The neighborhood blending changes
+// no pixel but these: it reads the weights of the pixel, of the one to the right and of the one below.
+constexpr const char* kEdgesAndMaskPS = R"(
+layout(set = 0, binding = 1) uniform sampler2D colorTex;
+layout(location = 0) out vec4 out_edges;
+float Luma(vec2 p) { return dot(textureLod(colorTex, p * rt_metrics.xy, 0.0).rgb, vec3(0.2126, 0.7152, 0.0722)); }
+void main() {
+  vec2 p = gl_FragCoord.xy;
+  float L = Luma(p);
+  // Pixels are shaded four at a time: two of the four neighbors are among them, their differences the derivatives.
+  bvec2 odd = equal(ivec2(p) & 1, ivec2(1));
+  vec2 away = mix(vec2(-1.0), vec2(1.0), odd);
+  vec2 inside = abs(vec2(dFdxFine(L), dFdyFine(L)));
+  vec2 outside = abs(L - vec2(Luma(p + vec2(away.x, 0.0)), Luma(p + vec2(0.0, away.y))));
+  vec2 delta = mix(outside, inside, odd), across = mix(inside, outside, odd);
+  if (max(max(delta.x, delta.y), max(across.x, across.y)) < SMAA_THRESHOLD) discard;
+  vec2 edges = step(vec2(SMAA_THRESHOLD), delta);
+  if (edges.x + edges.y != 0.0) {
+    vec2 left_top = vec2(Luma(p - vec2(1.0, 0.0)), Luma(p - vec2(0.0, 1.0)));
+    vec2 beyond = abs(left_top - vec2(Luma(p - vec2(2.0, 0.0)), Luma(p - vec2(0.0, 2.0))));
+    vec2 most = max(max(delta, across), beyond);
+    edges *= step(max(most.x, most.y), SMAA_LOCAL_CONTRAST_ADAPTATION_FACTOR * delta);
+  }
+  out_edges = vec4(edges, 0.0, 0.0);
+}
+)";
+// D-next-20: the blended pixels into the image, and what the passes before left at them erased.
+constexpr const char* kBackPS = R"(
+layout(set = 0, binding = 1) uniform sampler2D colorTex;
+layout(location = 0) out vec4 out_color;
+layout(location = 1) out vec4 out_edges;
+layout(location = 2) out vec4 out_weights;
+void main() {
+  out_color = texelFetch(colorTex, ivec2(gl_FragCoord.xy), 0);
+  out_edges = out_weights = vec4(0.0);
 }
 )";
 // The SDK's FXAA (its Vulkan presenter's GetSwapFxaaComputeSource, the normal quality), as a pixel shader
@@ -226,9 +266,11 @@ const char* Antialiasing::ModeName(Mode mode) {
   }
 }
 
-bool Antialiasing::Initialize(IRenderDevice* device, Mode mode) {
+bool Antialiasing::Initialize(IRenderDevice* device, Mode mode, bool fast) {
   device_ = device;
   mode_ = mode;
+  fast_ = fast;
+  mask_format_ = DepthUnorm24Supported(device) ? TEX_FORMAT_D24_UNORM_S8_UINT : TEX_FORMAT_D32_FLOAT_S8X24_UINT;
   if (mode_ == Mode::kOff) return true;
   BufferDesc constants;
   constants.Name = "NativeXRenderer antialiasing constants";
@@ -244,11 +286,14 @@ bool Antialiasing::Initialize(IRenderDevice* device, Mode mode) {
     search_ = CreateLookupTexture(device, "NativeXRenderer SMAA search", SEARCHTEX_WIDTH, SEARCHTEX_HEIGHT,
                                   TEX_FORMAT_R8_UNORM, searchTexBytes, SEARCHTEX_PITCH);
     ok = area_ && search_ &&
-         CreatePass(smaa_edges_, "NativeXRenderer SMAA edges", SmaaShader(true, kSmaaEdgesVS),
-                    SmaaShader(false, kSmaaEdgesPS), {{"colorTex", true}}, TEX_FORMAT_RG8_UNORM) &&
-         CreatePass(smaa_weights_, "NativeXRenderer SMAA weights", SmaaShader(true, kSmaaWeightsVS),
-                    SmaaShader(false, kSmaaWeightsPS), {{"edgesTex", true}, {"areaTex", true}, {"searchTex", false}},
-                    TEX_FORMAT_RGBA8_UNORM);
+         (fast_ ? CreatePass(smaa_edges_, "NativeXRenderer SMAA edges and mask", SmaaShader(true, kFxaaVS),
+                             SmaaShader(false, kEdgesAndMaskPS), {{"colorTex", false}}, TEX_FORMAT_RG8_UNORM, Mask::kWrite)
+                : CreatePass(smaa_edges_, "NativeXRenderer SMAA edges", SmaaShader(true, kSmaaEdgesVS),
+                             SmaaShader(false, kSmaaEdgesPS), {{"colorTex", true}}, TEX_FORMAT_RG8_UNORM)) &&
+         CreatePass(smaa_weights_, "NativeXRenderer SMAA weights",
+                    SmaaShader(true, kSmaaWeightsVS), SmaaShader(false, kSmaaWeightsPS),
+                    {{"edgesTex", true}, {"areaTex", true}, {"searchTex", false}}, TEX_FORMAT_RGBA8_UNORM,
+                    fast_ ? Mask::kTest : Mask::kNone);
     if (ok) {
       smaa_weights_.srb->GetVariableByName(SHADER_TYPE_PIXEL, "areaTex")
           ->Set(area_->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE));
@@ -262,12 +307,13 @@ bool Antialiasing::Initialize(IRenderDevice* device, Mode mode) {
     mode_ = Mode::kOff;
     return false;
   }
-  REXLOG_INFO("[native_x_renderer] antialiasing: {}", ModeName(mode_));
+  REXLOG_INFO("[native_x_renderer] antialiasing: {}{}", ModeName(mode_),
+              fast_ ? ", without copies of the image (native_x_renderer.fast_antialiasing, D-next-20)" : "");
   return true;
 }
 
 bool Antialiasing::CreatePass(Pass& pass, const char* name, const std::string& vertex, const std::string& pixel,
-                              std::initializer_list<Input> inputs, TEXTURE_FORMAT target_format) {
+                              std::initializer_list<Input> inputs, TEXTURE_FORMAT target_format, Mask mask) {
   std::string vs_name = std::string(name) + " VS", ps_name = std::string(name) + " PS";
   RefCntAutoPtr<IShader> vs = CreateShader(device_, SHADER_TYPE_VERTEX, vertex, vs_name.c_str());
   RefCntAutoPtr<IShader> ps = CreateShader(device_, SHADER_TYPE_PIXEL, pixel, ps_name.c_str());
@@ -276,12 +322,24 @@ bool Antialiasing::CreatePass(Pass& pass, const char* name, const std::string& v
   GraphicsPipelineStateCreateInfo info;
   info.PSODesc.Name = name;
   info.PSODesc.PipelineType = PIPELINE_TYPE_GRAPHICS;
-  info.GraphicsPipeline.NumRenderTargets = 1;
+  info.GraphicsPipeline.NumRenderTargets = mask == Mask::kErase ? 3 : 1;
   info.GraphicsPipeline.RTVFormats[0] = target_format;
-  info.GraphicsPipeline.DSVFormat = TEX_FORMAT_UNKNOWN;
+  if (mask == Mask::kErase) {
+    info.GraphicsPipeline.RTVFormats[1] = TEX_FORMAT_RG8_UNORM;
+    info.GraphicsPipeline.RTVFormats[2] = TEX_FORMAT_RGBA8_UNORM;
+  }
+  info.GraphicsPipeline.DSVFormat = mask == Mask::kNone ? TEX_FORMAT_UNKNOWN : mask_format_;
   info.GraphicsPipeline.PrimitiveTopology = PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
   info.GraphicsPipeline.RasterizerDesc.CullMode = CULL_MODE_NONE;
-  info.GraphicsPipeline.DepthStencilDesc.DepthEnable = False;
+  auto& stencil = info.GraphicsPipeline.DepthStencilDesc;
+  stencil.DepthEnable = stencil.DepthWriteEnable = False;
+  stencil.StencilEnable = mask != Mask::kNone;
+  for (StencilOpDesc* face : {&stencil.FrontFace, &stencil.BackFace}) {
+    face->StencilFunc = mask == Mask::kWrite ? COMPARISON_FUNC_ALWAYS : COMPARISON_FUNC_EQUAL;
+    face->StencilPassOp = mask == Mask::kWrite   ? STENCIL_OP_REPLACE
+                          : mask == Mask::kErase ? STENCIL_OP_ZERO
+                                                 : STENCIL_OP_KEEP;
+  }
   info.pVS = vs;
   info.pPS = ps;
 
@@ -318,13 +376,19 @@ Antialiasing::Pass* Antialiasing::OutputPass(TEXTURE_FORMAT format) {
   if (it != output_passes_.end()) return it->second.pso ? &it->second : nullptr;
   Pass& pass = output_passes_[format];
   bool ok = mode_ == Mode::kSmaa
-                ? CreatePass(pass, "NativeXRenderer SMAA blending", SmaaShader(true, kSmaaBlendVS),
-                             SmaaShader(false, kSmaaBlendPS), {{"colorTex", true}, {"blendTex", true}}, format)
+                ? CreatePass(pass, "NativeXRenderer SMAA blending",
+                             SmaaShader(true, kSmaaBlendVS), SmaaShader(false, kSmaaBlendPS),
+                             {{"colorTex", true}, {"blendTex", true}}, format, fast_ ? Mask::kTest : Mask::kNone)
                 : CreatePass(pass, "NativeXRenderer FXAA", FxaaShader(true), FxaaShader(false), {{"colorTex", true}}, format);
+  if (ok && in_place()) {
+    ok = CreatePass(back_passes_[format], "NativeXRenderer SMAA blended pixels", SmaaShader(true, kFxaaVS),
+                    SmaaShader(false, kBackPS), {{"colorTex", false}}, format, Mask::kErase);
+    if (!ok) pass = {};
+  }
   return ok ? &pass : nullptr;
 }
 
-bool Antialiasing::EnsureTextures(uint32_t width, uint32_t height, TEXTURE_FORMAT format) {
+bool Antialiasing::EnsureTextures(uint32_t width, uint32_t height, TEXTURE_FORMAT format, bool color) {
   auto fits = [&](ITexture* texture, TEXTURE_FORMAT texture_format) {
     return texture && texture->GetDesc().Width == width && texture->GetDesc().Height == height &&
            texture->GetDesc().Format == texture_format;
@@ -341,13 +405,19 @@ bool Antialiasing::EnsureTextures(uint32_t width, uint32_t height, TEXTURE_FORMA
     desc.Usage = USAGE_DEFAULT;
     desc.BindFlags = bind;
     device_->CreateTexture(desc, nullptr, &texture);
+    erased_ = false;
     return texture != nullptr;
   };
-  if (!fits(color_, format) &&
-      !create(color_, "NativeXRenderer antialiasing input", format, BIND_SHADER_RESOURCE)) {
+  if (color && !fits(color_, format) &&
+      !create(color_, "NativeXRenderer antialiasing input", format,
+              in_place() ? BIND_SHADER_RESOURCE | BIND_RENDER_TARGET : BIND_SHADER_RESOURCE)) {
     return false;
   }
   if (mode_ != Mode::kSmaa) return true;
+  if (fast_ && !fits(mask_, mask_format_) &&
+      !create(mask_, "NativeXRenderer SMAA edge mask", mask_format_, BIND_DEPTH_STENCIL)) {
+    return false;
+  }
   if (!fits(edges_, TEX_FORMAT_RG8_UNORM) &&
       !create(edges_, "NativeXRenderer SMAA edges", TEX_FORMAT_RG8_UNORM, BIND_SHADER_RESOURCE | BIND_RENDER_TARGET)) {
     return false;
@@ -359,8 +429,14 @@ bool Antialiasing::EnsureTextures(uint32_t width, uint32_t height, TEXTURE_FORMA
   return true;
 }
 
-void Antialiasing::Draw(IDeviceContext* context, Pass& pass, ITextureView* target, bool clear) {
-  context->SetRenderTargets(1, &target, nullptr, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+void Antialiasing::Draw(IDeviceContext* context, Pass& pass, ITextureView* target, bool clear, ITextureView* mask,
+                        bool erase) {
+  ITextureView* targets[3] = {target};
+  if (erase) {
+    targets[1] = edges_->GetDefaultView(TEXTURE_VIEW_RENDER_TARGET);
+    targets[2] = weights_->GetDefaultView(TEXTURE_VIEW_RENDER_TARGET);
+  }
+  context->SetRenderTargets(erase ? 3 : 1, targets, mask, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
   if (clear) {
     const float zero[4] = {};
     context->ClearRenderTarget(target, zero, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
@@ -372,17 +448,49 @@ void Antialiasing::Draw(IDeviceContext* context, Pass& pass, ITextureView* targe
   viewport.MaxDepth = 1.0f;
   context->SetViewports(1, &viewport, 0, 0);
   context->SetPipelineState(pass.pso);
+  if (mask) context->SetStencilRef(1);
   context->CommitShaderResources(pass.srb, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
   DrawAttribs draw;
   draw.NumVertices = 3;
   context->Draw(draw);
 }
 
-void Antialiasing::Apply(IDeviceContext* context, ITexture* texture, ITextureView* target) {
+// D-next-20: the edges, with the mask of the pixels the blending can change; from there on, those alone: their weights,
+// their blended colors (from the image, which must stay as it is until the last is done), and those into the image, where
+// the last pass also erases the mask, the edges and the weights: only new textures are cleared.
+void Antialiasing::ApplyAtEdges(IDeviceContext* context, const Image& image, Pass& blend, Pass& back) {
+  ITextureView* mask = mask_->GetDefaultView(TEXTURE_VIEW_DEPTH_STENCIL);
+  auto set = [](Pass& pass, const char* name, ITextureView* view) {
+    pass.srb->GetVariableByName(SHADER_TYPE_PIXEL, name)->Set(view);
+  };
+  if (!erased_) {
+    const float zero[4] = {};
+    for (ITexture* texture : {edges_.RawPtr(), weights_.RawPtr()}) {
+      ITextureView* target = texture->GetDefaultView(TEXTURE_VIEW_RENDER_TARGET);
+      context->SetRenderTargets(1, &target, mask, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+      context->ClearRenderTarget(target, zero, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+    }
+    context->ClearDepthStencil(mask, CLEAR_DEPTH_FLAG | CLEAR_STENCIL_FLAG, 0.0f, 0, RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+    erased_ = true;
+  }
+  set(smaa_edges_, "colorTex", image.sampled);
+  Draw(context, smaa_edges_, edges_->GetDefaultView(TEXTURE_VIEW_RENDER_TARGET), false, mask);
+  set(smaa_weights_, "edgesTex", edges_->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE));
+  Draw(context, smaa_weights_, weights_->GetDefaultView(TEXTURE_VIEW_RENDER_TARGET), false, mask);
+  set(blend, "colorTex", image.raw);
+  set(blend, "blendTex", weights_->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE));
+  Draw(context, blend, color_->GetDefaultView(TEXTURE_VIEW_RENDER_TARGET), false, mask);
+  set(back, "colorTex", color_->GetDefaultView(TEXTURE_VIEW_SHADER_RESOURCE));
+  Draw(context, back, image.target, false, mask, true);
+}
+
+void Antialiasing::Apply(IDeviceContext* context, const Image& image, ITextureView* source) {
+  ITexture* texture = image.texture;
+  ITextureView* target = image.target;
   if (mode_ == Mode::kOff || !texture || !target) return;
   const TextureDesc& desc = texture->GetDesc();
   Pass* output = OutputPass(desc.Format);
-  if (!output || !EnsureTextures(desc.Width, desc.Height, desc.Format)) return;
+  if (!output || !EnsureTextures(desc.Width, desc.Height, desc.Format, !source)) return;
 
   {
     void* data = nullptr;
@@ -395,6 +503,17 @@ void Antialiasing::Apply(IDeviceContext* context, ITexture* texture, ITextureVie
   // The input: a copy of the image, since the last pass writes over it. The resolve that made the image left
   // it bound as the render target: unbound first, or DiligentCore unbinds it with a message every frame.
   context->SetRenderTargets(0, nullptr, nullptr, RESOURCE_STATE_TRANSITION_MODE_NONE);
+  if (in_place() || source) {
+    if (in_place()) {
+      ApplyAtEdges(context, image, *output, back_passes_[desc.Format]);
+    } else {
+      output->srb->GetVariableByName(SHADER_TYPE_PIXEL, "colorTex")->Set(source);
+      Draw(context, *output, target, false);
+    }
+    context->SetRenderTargets(0, nullptr, nullptr, RESOURCE_STATE_TRANSITION_MODE_NONE);
+    ++applied_;
+    return;
+  }
   CopyTextureAttribs copy{texture, RESOURCE_STATE_TRANSITION_MODE_TRANSITION, color_,
                           RESOURCE_STATE_TRANSITION_MODE_TRANSITION};
   context->CopyTexture(copy);

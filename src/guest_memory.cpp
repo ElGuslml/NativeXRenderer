@@ -117,7 +117,7 @@ bool GuestMemory::Initialize() {
   copied_batch_.assign(kBufferSize >> GetPageSizeLog2(), 0);
   BufferDesc desc;
   desc.Name = "NativeXRenderer guest memory";
-  desc.Size = kBufferSize;
+  desc.Size = kBufferSize + kZeros;  // D-next-20
   desc.Usage = USAGE_DEFAULT;
   desc.BindFlags = BIND_SHADER_RESOURCE | BIND_UNORDERED_ACCESS | BIND_INDEX_BUFFER;
   desc.Mode = BUFFER_MODE_RAW;
@@ -126,6 +126,10 @@ bool GuestMemory::Initialize() {
     REXLOG_ERROR("[native_x_renderer] could not create the {} MB guest memory buffer", kBufferSize >> 20);
     return false;
   }
+  queue_.Push([buffer = buffer_.RawPtr()](IDeviceContext* context) {
+    static constexpr std::array<uint8_t, kZeros> zeros{};
+    context->UpdateBuffer(buffer, kBufferSize, kZeros, zeros.data(), RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+  });
   srv_ = buffer_->GetDefaultView(BUFFER_VIEW_SHADER_RESOURCE);
   uav_ = buffer_->GetDefaultView(BUFFER_VIEW_UNORDERED_ACCESS);
   invalidation_watch_ = RegisterGlobalWatch(CountInvalidation, this);

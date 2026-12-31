@@ -391,15 +391,15 @@ bool PipelineCache::Ready(Pipeline& p) {
   return true;
 }
 
-RefCntAutoPtr<IPipelineState> PipelineCache::CreateVariant(const PipelineState& s, IShader* pixel_shader) {
+RefCntAutoPtr<IPipelineState> PipelineCache::CreateVariant(const PipelineState& s) {
   RefCntAutoPtr<IPipelineState> pso;
   internal::ScopedCreationTime time(time_);
-  std::string name = PipelineName("specialized", variant_count_ + 1, s, pixel_shader);
+  std::string name = PipelineName("specialized", variant_count_ + 1, s, nullptr);
   GraphicsPipelineStateCreateInfo create_info;
   std::vector<ShaderResourceVariableDesc> variables;
   IPipelineResourceSignature* signatures[1] = {};
   // Only with the signature: the variant then shares its pipeline's shader resource bindings (D146).
-  if (!Describe(s, pixel_shader, false, name, create_info, variables, signatures)) return pso;
+  if (!Describe(s, nullptr, false, name, create_info, variables, signatures)) return pso;
   device_->CreateGraphicsPipelineState(create_info, &pso);
   if (pso) ++variant_count_;
   return pso;

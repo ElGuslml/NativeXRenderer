@@ -38,8 +38,10 @@ layout(set = 0, binding = 1) uniform BlitConstants {
   ivec4 options;         // x: swap red and blue, y: samples, z: sample (-1 = average), w: swizzle (scaled)
   vec4 scale;            // x: color factor; y: not 0 for a 2_10_10_10_FLOAT source; z: kPackedToDepth's tile scale
   ivec4 depth;           // x: kDepthStencilPacked, 1 for float24 (20e4) depth, 0 for unorm24
-  vec4 fill;             // kFillColor: the color; kFillDepthStencil: x the depth; kColorStretch: the source rectangle
+  vec4 fill;             // kFillColor: the color; kFillDepthStencil: x the depth; kColorStretch: the source rectangle;
+                         // kColorAlpha: x the alpha's factor
   ivec4 first_drawn;     // xy: the source's first drawn texel (kColorScaled, kColorGamma; D-next-11)
+  vec4 curve[2];         // kColorGamma's curve: its value's first power, second... sixth (D-next-20)
 };
 // A 2_10_10_10_FLOAT render target's value as the guest's format holds it: RGB in the 7e3 range, alpha in 0
 // to 1, at 2 bits (scale.y 1) or at the host's precision (scale.y 2, D137).
@@ -113,6 +115,17 @@ void main() {
     swizzled[i] = component < 4 ? c[component] : float(component & 1);
   }
   color = swizzled * scale.x;
+}
+)";
+
+// D-next-20: a picture put back by the library, as big as its target.
+constexpr const char* kAlphaBody = R"(
+layout(set = 0, binding = 0) uniform sampler2D source;
+layout(location = 0) out vec4 color;
+void main() {
+  color = texelFetch(source, ivec2(gl_FragCoord.xy), 0);
+  if (options.x != 0) color = color.bgra;
+  color.a *= fill.x;
 }
 )";
 
@@ -252,8 +265,16 @@ void main() {
 // are compiled into the shader (GammaShader, D-next-16) and not looked at for each pixel.
 constexpr const char* kGammaBody = R"(
 layout(set = 0, binding = 0) uniform sampler2D source;
-layout(set = 0, binding = 2) uniform usampler2D ramp;
 layout(location = 0) out vec4 color;
+#if GAMMA_CURVE
+void main() {
+  vec4 c = texelFetch(source, max(ivec2(gl_FragCoord.xy) - target_origin.xy + source_origin.xy, first_drawn.xy), 0);
+  vec3 v = vec3(GAMMA_R, GAMMA_G, GAMMA_B);
+  color = vec4(((((((curve[1].y * v + curve[1].x) * v + curve[0].w) * v) + curve[0].z) * v + curve[0].y) * v + curve[0].x) * v,
+               1.0);
+}
+#else
+layout(set = 0, binding = 2) uniform usampler2D ramp;
 float ApplyRamp(float value, int channel) {
   value = clamp(value, 0.0, 1.0);
   if (!GAMMA_PWL) {
@@ -273,6 +294,7 @@ void main() {
     color.b = unpackHalf2x16(packHalf2x16(vec2(color.b, 0.0))).x;
   }
 }
+#endif
 )";
 
 struct Constants {
@@ -283,6 +305,7 @@ struct Constants {
   int32_t depth[4];
   float fill[4];
   int32_t first_drawn[4];
+  float curve[8];
 };
 
 RefCntAutoPtr<IShader> CreateShader(IRenderDevice* device, SHADER_TYPE type, const std::vector<uint32_t>& spirv,
@@ -316,6 +339,7 @@ bool Blitter::Initialize(IRenderDevice* device) {
       {Source::kDepthMsaa, kDepthMsaaBody, "NativeXRenderer blit depth MSAA PS"},
       {Source::kColorScaled, kScaledBody, "NativeXRenderer blit scaled PS"},
       {Source::kColorStretch, kStretchBody, "NativeXRenderer blit stretch PS"},
+      {Source::kColorAlpha, kAlphaBody, "NativeXRenderer blit alpha PS"},
       {Source::kColorBox, kBoxBody, "NativeXRenderer blit box PS"},
       {Source::kDepthScaled, kDepthScaledBody, "NativeXRenderer blit depth scaled PS"},
       {Source::kDepthToDepth, kDepthToDepthBody, "NativeXRenderer blit depth to depth PS"},
@@ -339,8 +363,11 @@ bool Blitter::Initialize(IRenderDevice* device) {
   return vertex_shader_ && constants_;
 }
 
+constexpr uint16_t kGammaCurve = 1 << 14;  // of a GammaVariant
+
 uint16_t Blitter::GammaVariant(const Options& options) {
-  return uint16_t((options.swizzle & 0xFFF) | (options.gamma_pwl ? 1 << 12 : 0) | (options.gamma_half ? 1 << 13 : 0));
+  return uint16_t((options.swizzle & 0xFFF) | (options.gamma_pwl ? 1 << 12 : 0) |
+                  (options.gamma_half && !options.gamma_curve ? 1 << 13 : 0) | (options.gamma_curve ? kGammaCurve : 0));
 }
 
 IShader* Blitter::GammaShader(uint16_t variant) {
@@ -348,6 +375,7 @@ IShader* Blitter::GammaShader(uint16_t variant) {
   if (shader) return shader;
   static constexpr const char* kComponents[] = {"c.r", "c.g", "c.b", "c.a", "0.0", "1.0", "0.0", "1.0"};
   std::string source = std::string("#version 450\n") + kConstants;
+  source += std::string("#define GAMMA_CURVE ") + (variant & kGammaCurve ? "1" : "0") + "\n";
   source += std::string("#define GAMMA_PWL ") + (variant & 1 << 12 ? "true" : "false") + "\n";
   source += std::string("#define GAMMA_HALF ") + (variant & 1 << 13 ? "true" : "false") + "\n";
   for (uint32_t i = 0; i < 3; ++i) {
@@ -398,7 +426,7 @@ Blitter::Pipeline* Blitter::GetPipeline(Source kind, TEXTURE_FORMAT target_forma
 
   // kColorGamma also reads the ramp, kDepthStencilPacked the stencil: integer textures, point sampling (they
   // are only fetched).
-  const char* second = kind == Source::kColorGamma ? "ramp" : kind == Source::kDepthStencilPacked ? "stencil" : nullptr;
+  const char* second = kind == Source::kColorGamma ? (variant & kGammaCurve ? nullptr : "ramp") : kind == Source::kDepthStencilPacked ? "stencil" : nullptr;
   ShaderResourceVariableDesc variables[] = {
       {SHADER_TYPE_PIXEL, "source", SHADER_RESOURCE_VARIABLE_TYPE_DYNAMIC},
       {SHADER_TYPE_PIXEL, second, SHADER_RESOURCE_VARIABLE_TYPE_DYNAMIC},
@@ -431,7 +459,7 @@ Blitter::Pipeline* Blitter::GetPipeline(Source kind, TEXTURE_FORMAT target_forma
 void Blitter::Copy(IDeviceContext* context, ITextureView* source, Source kind, const Rect& from,
                    ITextureView* target, const Rect& to, const Options& options) {
   if (!source || !target || !to.width || !to.height) return;
-  if (kind == Source::kColorGamma && !options.ramp) return;
+  if (kind == Source::kColorGamma && !options.ramp && !options.gamma_curve) return;
   if (kind == Source::kDepthStencilPacked && !options.stencil) return;
   if (kind == Source::kColorScaled && options.swizzle == Options{}.swizzle && !options.swap_red_blue &&
       options.scale == 1.0f && !options.float_7e3 && !options.undrawn_columns && !options.undrawn_rows) {
@@ -463,6 +491,8 @@ void Blitter::Copy(IDeviceContext* context, ITextureView* source, Source kind, c
     c.depth[0] = options.depth_float24 ? 1 : 0;
     c.first_drawn[0] = int32_t(options.undrawn_columns);
     c.first_drawn[1] = int32_t(options.undrawn_rows);
+    if (kind == Source::kColorAlpha) c.fill[0] = options.alpha_scale;
+    if (options.gamma_curve) std::copy(options.gamma_curve->begin(), options.gamma_curve->end(), c.curve);
     if (kind == Source::kColorStretch) {
       const TextureDesc& desc = source->GetTexture()->GetDesc();
       const uint32_t mip = source->GetDesc().MostDetailedMip;
@@ -477,7 +507,7 @@ void Blitter::Copy(IDeviceContext* context, ITextureView* source, Source kind, c
   }
 
   pipeline->srb->GetVariableByName(SHADER_TYPE_PIXEL, "source")->Set(source);
-  if (kind == Source::kColorGamma) pipeline->srb->GetVariableByName(SHADER_TYPE_PIXEL, "ramp")->Set(options.ramp);
+  if (kind == Source::kColorGamma && !options.gamma_curve) pipeline->srb->GetVariableByName(SHADER_TYPE_PIXEL, "ramp")->Set(options.ramp);
   if (kind == Source::kDepthStencilPacked) {
     pipeline->srb->GetVariableByName(SHADER_TYPE_PIXEL, "stencil")->Set(options.stencil);
   }

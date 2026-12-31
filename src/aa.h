@@ -40,12 +40,25 @@ class Antialiasing {
   static const char* ModeName(Mode mode);
 
   // Compiles the method's shaders and creates its lookup textures. False if that failed (the image is then
-  // not antialiased, logged).
-  bool Initialize(Diligent::IRenderDevice* device, Mode mode);
+  // not antialiased, logged). `fast` (D-next-20): without copies of the image.
+  bool Initialize(Diligent::IRenderDevice* device, Mode mode, bool fast);
   Mode mode() const { return mode_; }
+  // D-next-20: SMAA that writes the pixels at an edge alone, into the image it reads.
+  bool in_place() const { return fast_ && mode_ == Mode::kSmaa; }
+  // D-next-20: FXAA that reads one image and writes another (Apply's `source`).
+  bool from_source() const { return fast_ && mode_ == Mode::kFxaa; }
 
-  // Antialiases slice 0 of `texture` in place, through `target`, a render target view of that slice.
-  void Apply(Diligent::IDeviceContext* context, Diligent::ITexture* texture, Diligent::ITextureView* target);
+  // The image to antialias: slice 0 of `texture`, a render target view of that slice, the view the game's shaders sample
+  // (its colors in their order) and one of the image as it is (red and blue may be the other way round).
+  struct Image {
+    Diligent::RefCntAutoPtr<Diligent::ITexture> texture;
+    Diligent::ITextureView* target = nullptr;
+    Diligent::ITextureView* sampled = nullptr;
+    Diligent::ITextureView* raw = nullptr;
+  };
+  // Antialiases the image in place; with `source` (only when from_source()), that view's image, of the same size and
+  // colors, into it.
+  void Apply(Diligent::IDeviceContext* context, const Image& image, Diligent::ITextureView* source = nullptr);
 
   // Applications since the last call, for the log.
   uint32_t TakeApplied() {
@@ -63,22 +76,35 @@ class Antialiasing {
     const char* name;
     bool linear;  // the sampler's filter
   };
+  // What a pass does with the edge mask, a stencil (D-next-20): nothing, writes it where the pixel is kept, draws only
+  // there, or draws there and clears it.
+  enum class Mask { kNone, kWrite, kTest, kErase };
   // A full-screen pass: vertex and pixel shader (GLSL), the textures it samples, its target's format.
   bool CreatePass(Pass& pass, const char* name, const std::string& vertex, const std::string& pixel,
-                  std::initializer_list<Input> inputs, Diligent::TEXTURE_FORMAT target_format);
+                  std::initializer_list<Input> inputs, Diligent::TEXTURE_FORMAT target_format,
+                  Mask mask = Mask::kNone);
   // The passes that write the output, per output format (created on first use).
   Pass* OutputPass(Diligent::TEXTURE_FORMAT format);
-  bool EnsureTextures(uint32_t width, uint32_t height, Diligent::TEXTURE_FORMAT format);
-  void Draw(Diligent::IDeviceContext* context, Pass& pass, Diligent::ITextureView* target, bool clear);
+  bool EnsureTextures(uint32_t width, uint32_t height, Diligent::TEXTURE_FORMAT format, bool color);
+  void Draw(Diligent::IDeviceContext* context, Pass& pass, Diligent::ITextureView* target, bool clear,
+            Diligent::ITextureView* mask = nullptr, bool erase = false);
+  void ApplyAtEdges(Diligent::IDeviceContext* context, const Image& image, Pass& blend, Pass& back);
 
   Diligent::IRenderDevice* device_ = nullptr;
   Mode mode_ = Mode::kOff;
+  bool fast_ = false;
   Diligent::RefCntAutoPtr<Diligent::IBuffer> constants_;
   Pass smaa_edges_, smaa_weights_;
   std::map<Diligent::TEXTURE_FORMAT, Pass> output_passes_;  // SMAA neighborhood blending, or FXAA
+  std::map<Diligent::TEXTURE_FORMAT, Pass> back_passes_;    // D-next-20: the blended pixels back into the image
   Diligent::RefCntAutoPtr<Diligent::ITexture> area_, search_;
-  // At the image's size: a copy of the input, and SMAA's edges and blending weights.
+  // At the image's size: a copy of the input (D-next-20: the blended pixels), and SMAA's edges and blending weights.
   Diligent::RefCntAutoPtr<Diligent::ITexture> color_, edges_, weights_;
+  // D-next-20: a stencil, 1 at the pixels the blending can change. It, the edges and the weights are 0 everywhere between
+  // two images: the last pass erases what the others wrote, and nothing is cleared.
+  Diligent::RefCntAutoPtr<Diligent::ITexture> mask_;
+  Diligent::TEXTURE_FORMAT mask_format_ = Diligent::TEX_FORMAT_UNKNOWN;
+  bool erased_ = false;
   uint32_t applied_ = 0;
 };
 
