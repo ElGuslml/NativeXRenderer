@@ -57,11 +57,15 @@ that line.
 - **60 frames a second at 1080p on a laptop's integrated GPU** (D-next-16 to D-next-18; Guitar Hero II on an Intel UHD 630, the game's
   own 1280x720 shown at 1920x1080, no antialiasing). Windows presents what the integrated GPU drew without extra copies: the
   executable's request for the discrete GPU is taken back, and a borderless window is one row taller than its display. `native_x_renderer.integrated_present`
-  turns it off, and it stays off while RivaTuner Statistics Server runs, whose overlay would stall. Cheaper final passes. And the frame goes to
+  turns it off, and it steps aside while RivaTuner Statistics Server runs, whose overlay would stall; opening or closing RivaTuner during the
+  game is followed. Cheaper final passes. And the frame goes to
   the GPU before the wait for the window's image (`native_x_renderer.submit_before_wait`).
 
 ### Fixed
 
+- **Uneven movement at a full frame rate with V-Sync** (D-next-19): after a load the display's queue could stay a frame deeper than it
+  needs, with a frame of latency and uneven steps between pictures. The correction for it (D172) worked only with the record thread; now it
+  works without it too. `native_x_renderer.display_queue_drain` turns it off.
 - An image in place of a texture that the game keeps as B, G, R, A (8_8_8_8, 1_5_5_5) had its red and blue swapped. An image
   already made with them swapped to make up for it shows them swapped now. `texture_dump` writes the 8_8_8_8 files with their
   colors as drawn.

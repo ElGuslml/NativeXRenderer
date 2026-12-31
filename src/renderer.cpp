@@ -268,6 +268,7 @@ bool g_fast_filters = false;
 // D-next-17 (native_x_renderer_submit_before_wait), and how long the frames lately waited for an image of the window.
 bool g_submit_before_wait = false;
 double g_recent_image_wait_ms = 0.0;
+double g_last_image_wait_ms = 0.0;  // the last one, for DisplayQueueDrain (D-next-19)
 struct {
   uint32_t passes = 0, game_taps = 0, taps = 0, left = 0;
 } g_filter_stats;
@@ -2438,6 +2439,7 @@ ITextureView* AcquireBackBuffer() {
   const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
   g_timer.Resume(context);
   g_recent_image_wait_ms += (ms - g_recent_image_wait_ms) * 0.1;
+  g_last_image_wait_ms = ms;
   std::lock_guard<std::mutex> lock(g_pacing_mutex);
   g_pacing.image_wait_ms += ms;
   return back_buffer;
@@ -2595,28 +2597,55 @@ void FinishPresent(bool on_record_thread = false, bool show = true) {
 // 120 Hz on an RTX 4060 Laptop). Seen from the record thread, at a Present the frame presented before is still
 // unfinished; in the normal state it is done. After kFrames such Presents in a row, with the GPU's own time under
 // kGpuShare of the interval between presents (a GPU that cannot keep up looks the same and is left alone), one frame is
-// ended without being shown: the display takes the queued ones and the queue is one deep again. Only with the record
-// thread (D154), whose Present operation is where the state was seen.
+// ended without being shown: the display takes the queued ones and the queue is one deep again. With the record thread
+// (D154), whose Present operation is where the state was seen.
+// D-next-19: with Intel's driver the same state shows as a wait for the window's image (AcquireBackBuffer), with or
+// without the record thread: over kImageWait of the interval at every Present, with the frames before finished, so the
+// GPU keeps up and kGpuShare has nothing to tell. Should the wait go on after kTries frames not shown, its cause is
+// another one (a game faster than its display), and it is left alone for kPause Presents, twice as many each time.
 class DisplayQueueDrain {
  public:
   static constexpr uint32_t kFrames = 16;
   static constexpr double kGpuShare = 0.8;
+  static constexpr double kImageWait = 0.25;
+  static constexpr uint32_t kTries = 2;
+  static constexpr uint32_t kPause = 1800;
 
-  // At a Present's operation on the record thread, before the frame is composed: whether to end it unshown.
-  bool Skip() {
-    if (!g_device->fifo() || g_device->frames_completed() >= g_device->frames_presented()) {
-      behind_ = 0;
-      return false;
-    }
-    if (++behind_ < kFrames) return false;
-    behind_ = 0;
+  // At a Present, before the frame's image is asked for: whether to end it unshown. On the record thread or, without
+  // it, on the renderer's, where a frame before still unfinished is no sign: it is drawn as this one is prepared.
+  bool Skip(bool on_record_thread) {
     double interval;
     {
       std::lock_guard<std::mutex> lock(g_pacing_mutex);
       interval = g_pacing.recent_interval_ms;
     }
-    const double gpu = g_timer.RecentMs();
-    if (gpu <= 0.0 || interval <= 0.0 || gpu >= kGpuShare * interval) return false;
+    if (pause_ > 0) --pause_;
+    const bool unfinished = g_device->frames_completed() < g_device->frames_presented();
+    const bool waited = !unfinished && pause_ == 0 && interval > 0.0 && g_last_image_wait_ms > kImageWait * interval;
+    if (!g_device->fifo() || !(waited || (unfinished && on_record_thread))) {
+      behind_ = 0;
+      if (pause_ == 0 && ++in_order_ >= kFrames) {
+        tries_ = 0;
+        next_pause_ = kPause;
+      }
+      return false;
+    }
+    in_order_ = 0;
+    if (++behind_ < kFrames) return false;
+    behind_ = 0;
+    if (waited) {
+      if (tries_ == kTries) {
+        tries_ = 0;
+        pause_ = next_pause_;
+        next_pause_ = std::min(next_pause_ * 2, kPause * 64);
+        return false;
+      }
+      ++tries_;
+    } else {
+      const double gpu = g_timer.RecentMs();
+      if (gpu <= 0.0 || interval <= 0.0 || gpu >= kGpuShare * interval) return false;
+    }
+    g_last_image_wait_ms = 0.0;
     skipped_.fetch_add(1, std::memory_order_relaxed);
     return true;
   }
@@ -2624,10 +2653,12 @@ class DisplayQueueDrain {
   uint32_t TakeSkipped() { return skipped_.exchange(0, std::memory_order_relaxed); }
 
  private:
-  uint32_t behind_ = 0;  // the record thread's
+  // Of the thread that presents: the Presents in a row in that state, and out of it; the frames not shown for the
+  // image's wait since it was last out of it; the Presents left without looking at that wait, and the next such pause.
+  uint32_t behind_ = 0, in_order_ = 0, tries_ = 0, pause_ = 0, next_pause_ = kPause;
   std::atomic<uint32_t> skipped_{0};
 } g_display_drain;
-// native_x_renderer_display_queue_drain with the record thread on, set at each frame's end (ExecuteFrameEnd).
+// native_x_renderer_display_queue_drain, set at each frame's end (ExecuteFrameEnd).
 std::atomic<bool> g_display_drain_on{false};
 
 // A frame image at the swap chain's size and format (created again when it changes).
@@ -2796,7 +2827,7 @@ void ExecutePresent(const Command& c) {
             height = front ? front->height : 0u, scale = front ? front->scale : g_scale, format = fetch1 & 0x3F,
             swizzle = (c.fetch[3] >> 1) & 0xFFF](IDeviceContext*) {
       // D172: not shown when the display's queue is a frame deeper than it needs; before the back buffer is asked for.
-      if (g_display_drain_on.load(std::memory_order_relaxed) && g_display_drain.Skip()) {
+      if (g_display_drain_on.load(std::memory_order_relaxed) && g_display_drain.Skip(true)) {
         FinishPresent(true, false);
         return;
       }
@@ -2849,6 +2880,11 @@ void ExecutePresentSynced(const Command& c) {
   // frame's swap, which comes after this command has run (the swap passes the signal gate).
   // Frame generation (D123); not with the guest's swaps (D86) for now.
   if (g_frame_generation && !with_swap && PresentWithGeneratedFrame(c)) return;
+  // D-next-19: as with the record thread (D172), before the back buffer is asked for.
+  if (!with_swap && g_display_drain_on.load(std::memory_order_relaxed) && g_display_drain.Skip(false)) {
+    FinishPresent(false, false);
+    return;
+  }
   FrameImage* image = with_swap ? NextFrameImage() : nullptr;
   ITextureView* target = image ? image->rtv : AcquireBackBuffer();
   if (g_passes.enabled()) g_passes.Mark(g_device->context(), g_passes.Key(PassTimer::kPresent));
@@ -3954,7 +3990,7 @@ void ExecuteFrameEnd(const Command& c) {
       g_device->queue().SetThreaded(threaded);
       REXLOG_INFO("[native_x_renderer] record thread (D154): {}", threaded ? "on" : "off");
     }
-    const bool drain = threaded && GetSettings().display_queue_drain.Get();
+    const bool drain = GetSettings().display_queue_drain.Get();
     if (drain != g_display_drain_on.load(std::memory_order_relaxed)) {
       g_display_drain_on.store(drain, std::memory_order_relaxed);
       REXLOG_INFO("[native_x_renderer] display queue drain (D172): {}", drain ? "on, with V-Sync" : "off");

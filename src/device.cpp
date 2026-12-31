@@ -294,41 +294,39 @@ void LogMachine(VkPhysicalDevice physical) {
 
 // D-next-18: an executable that exports these two (the SDK's rexglue_optimus.cpp.in) asks for the discrete GPU of a
 // laptop that has two. Windows reads them when the swap chain is made, and with the request in place it presents what the
-// integrated GPU drew as if it came from the other one: more copies, some of them in csrss.exe. The values are cleared
-// once the device is known to be the integrated one; the exports stay for whoever plays with the other.
-// Returns whether the integrated GPU presents as itself.
-bool TakeBackDiscreteGpuRequest(const GraphicsAdapterInfo& adapter) {
+// integrated GPU drew as if it came from the other one: more copies, some of them in csrss.exe. Cleared, the integrated
+// GPU presents as itself; the exports stay for whoever plays with the other. Returns whether the executable has any.
+bool SetDiscreteGpuRequest(bool asked) {
+  bool found = false;
 #ifdef _WIN32
-  if (adapter.Type != ADAPTER_TYPE_INTEGRATED || !GetSettings().integrated_present.Get()) return false;
-  // RivaTuner's overlay opens every GPU about once a second inside the present. The request keeps the discrete one
-  // awake; without it each of those calls may wait up to a quarter of a second for it. The layer is loaded wherever
-  // RivaTuner is installed, and the shared memory is there while it runs.
-  if (GetModuleHandleW(L"RTSSVkLayer64.dll")) {
-    if (HANDLE memory = OpenFileMappingW(FILE_MAP_READ, FALSE, L"RTSSSharedMemoryV2")) {
-      CloseHandle(memory);
-      REXLOG_WARN("[native_x_renderer] RivaTuner Statistics Server is running: {} goes on presenting through the "
-                  "discrete GPU's path, slower but without the stalls its overlay would cause. Close RivaTuner for more "
-                  "frames a second (D-next-18)",
-                  adapter.Description);
-      return false;
-    }
-  }
-  bool cleared = false;
   for (const char* name : {"NvOptimusEnablement", "AmdPowerXpressRequestHighPerformance"}) {
     // Both are 32-bit integers of the executable's own writable data.
     auto* request = reinterpret_cast<uint32_t*>(GetProcAddress(GetModuleHandleW(nullptr), name));
-    if (!request || !*request) continue;
-    *request = 0;
-    cleared = true;
+    if (!request) continue;
+    *request = asked ? 1 : 0;
+    found = true;
   }
-  if (cleared) {
-    REXLOG_INFO("[native_x_renderer] {} is an integrated GPU: the executable's request for the discrete one taken back, "
-                "for Windows to present without its copies (D-next-18)",
-                adapter.Description);
+#endif
+  return found;
+}
+
+// Whether RivaTuner Statistics Server runs. Its overlay opens every GPU about once a second inside the present. The
+// request keeps the discrete one awake; without it each of those calls may wait up to a quarter of a second for it. The
+// layer is loaded wherever RivaTuner is installed; the shared memory is there while it runs, and may stay a while after,
+// marked 0xDEAD.
+bool RivaTunerRuns() {
+#ifdef _WIN32
+  if (!GetModuleHandleW(L"RTSSVkLayer64.dll")) return false;
+  HANDLE memory = OpenFileMappingW(FILE_MAP_READ, FALSE, L"RTSSSharedMemoryV2");
+  if (!memory) return false;
+  bool runs = true;
+  if (const void* view = MapViewOfFile(memory, FILE_MAP_READ, 0, 0, sizeof(uint32_t))) {
+    runs = *static_cast<const volatile uint32_t*>(view) != 0xDEAD;
+    UnmapViewOfFile(view);
   }
-  return true;
+  CloseHandle(memory);
+  return runs;
 #else
-  (void)adapter;
   return false;
 #endif
 }
@@ -540,7 +538,8 @@ bool Device::Create(void* native_window, bool half_precision, uint32_t compile_t
 #else
   NativeWindow window{};
 #endif
-  integrated_present_ = TakeBackDiscreteGpuRequest(device_->GetAdapterInfo());
+  integrated_ = device_->GetAdapterInfo().Type == ADAPTER_TYPE_INTEGRATED && GetSettings().integrated_present.Get();
+  FollowRivaTuner(true);
   factory->CreateSwapChainVk(device_, context_, swap_chain_desc, window, &swap_chain_);
   if (!swap_chain_) {
     REXLOG_ERROR("[native_x_renderer] could not create the swap chain on the game window");
@@ -704,14 +703,37 @@ uint32_t Device::HiddenRows() const {
   return taller_height_ && swap_chain_->GetDesc().Height == taller_height_ ? 1 : 0;
 }
 
+// D-next-18: whether the integrated GPU presents as itself, at the start and then followed: RivaTuner may be opened or
+// closed while the game runs.
+void Device::FollowRivaTuner(bool first) {
+  if (!integrated_) return;
+  const bool as_itself = !RivaTunerRuns();
+  if (!first && as_itself == integrated_present_) return;
+  integrated_present_ = as_itself;
+  if (!SetDiscreteGpuRequest(!as_itself)) return;
+  if (!first) remake_swap_chain_ = true;
+  if (as_itself) {
+    REXLOG_INFO("[native_x_renderer] {} is an integrated GPU: the executable's request for the discrete one taken back, "
+                "for Windows to present without its copies (D-next-18)",
+                device_->GetAdapterInfo().Description);
+  } else {
+    REXLOG_WARN("[native_x_renderer] RivaTuner Statistics Server is running: {} presents through the discrete GPU's "
+                "path, slower but without the stalls its overlay would cause. Close RivaTuner for more frames a second "
+                "(D-next-18)",
+                device_->GetAdapterInfo().Description);
+  }
+}
+
 // D-next-18: without the request for the discrete GPU, Windows takes a window that covers its display exactly for one it
 // may show without composing it. On an Intel UHD 630 it tried again and again and each try held the next image for 60 to
 // 290 ms. A window one row taller is composed always; the row is below the display. Looked at every kCoverCheck presents,
 // so going to full screen later is followed too.
 void Device::KeepWindowTaller() {
 #ifdef _WIN32
-  if (!integrated_present_ || --taller_check_ > 0) return;
+  if (!integrated_ || --taller_check_ > 0) return;
   taller_check_ = kCoverCheck;
+  FollowRivaTuner(false);
+  if (!integrated_present_) return;
   HWND hwnd = static_cast<HWND>(window_);
   RECT window{};
   MONITORINFO info{};
@@ -763,7 +785,7 @@ void Device::ApplyPresentMode() {
       in_window = true;
     }
   }
-  if (present_mode_applied_ && mode == present_mode_) return;
+  if (present_mode_applied_ && mode == present_mode_ && !remake_swap_chain_) return;
   present_mode_applied_ = true;
   present_mode_ = mode;
   if (in_window) {
@@ -773,6 +795,12 @@ void Device::ApplyPresentMode() {
   }
   RefCntAutoPtr<ISwapChainVk> swap_chain_vk(swap_chain_, IID_SwapChainVk);
   if (!swap_chain_vk) return;
+  if (remake_swap_chain_) {
+    // Another list and then the same one again below: a changed list makes the swap chain again at this Present.
+    remake_swap_chain_ = false;
+    static constexpr VkPresentModeKHR kOther[] = {VK_PRESENT_MODE_FIFO_KHR, VK_PRESENT_MODE_FIFO_KHR};
+    swap_chain_vk->SetPresentModes(kOther, Uint32(std::size(kOther)));
+  }
   // D107: V-Sync is FIFO, which every driver offers. NVIDIA's MAILBOX queued three frames whenever the game ran at the
   // display's rate (16-19 ms from present to display at 160 Hz, FIFO 5.8 ms).
   static constexpr VkPresentModeKHR kVsync[] = {VK_PRESENT_MODE_FIFO_KHR};

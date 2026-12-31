@@ -7533,8 +7533,41 @@ without composing it, and each try held the next image for 60 to 140 ms. A windo
 **RivaTuner Statistics Server:** its overlay opens every GPU about once a second inside the present. The game no longer keeps the
 discrete GPU awake, so that call can wait for it to wake up: stalls of 50 to 270 ms every few seconds. Found with the stacks of
 every thread during a stall, and gone with RivaTuner's Vulkan layer off (`DISABLE_RTSS_LAYER=1`). So while RivaTuner runs, which its
-shared memory tells, nothing of this is done and the log says so. Started after the game, it stalls.
+shared memory tells, nothing of this is done and the log says so.
+
+It is followed while the game runs (2026-12-30): `FollowRivaTuner` looks every 30 presents, and when RivaTuner was opened or closed
+the exports are set again and the swap chain is made again. Before, it was decided at the start only, so closing RivaTuner in the
+middle of a session left the game at 51 frames a second until the next start. Tried with a stand-in for its shared memory during a song: changed
+in 0.2 s when it appeared and 0.4 s when it was marked closed, the second time with one frame of about 90 ms.
 
 **Revisit if:** a game with the SDK's own Vulkan driver is played on an integrated GPU: this is only in this renderer. Tried on one
 laptop (UHD 630 and GTX 1050, Windows 11), whose "Activate Windows" mark is over the game and may be why its full screen is never
 shown without being composed.
+
+## D-next-19 — The display's queue a frame too deep, seen in the wait for the window's image (2026-12-30, Gustavo)
+
+**Context:** "it reaches 60 but it does not feel stable". Guitar Hero II on an Intel UHD 630 at 1080p held 60.0 frames a second with
+no frame over 18 ms, and even so the song's clock moved in uneven steps from one picture to the next: 14 to 19 ms instead of 16.7. That was D172's state, the
+display's queue a frame deeper than it needs. It began while a song loaded, in 3 of 8 runs without this fix, and lasted from 4 s to the end
+of the run. D172 did nothing because it needs the record thread (D154), which is off by default.
+
+**Decision:** `DisplayQueueDrain` acts without the record thread too. There the sign is another one: with Intel's driver the state
+shows as a wait on the CPU for the window's image (`AcquireBackBuffer`), 10 to 12 ms a frame instead of 1.2. After 16 presents in a
+row that waited more than a quarter of the interval, with the frames before already finished by the GPU, one frame is not shown. A GPU
+that cannot keep up has frames unfinished, and is left alone.
+
+A game faster than its display waits like that as well, and dropping frames does not help it. So after two frames not shown
+without an end to the wait, it is left alone for 1800 presents, and twice as long each time after that.
+
+`native_x_renderer.display_queue_drain = false` turns it off, as D172.
+
+**Results** (the state forced with one extra image presented every 300 frames, a temporary probe; the first song):
+
+| | The state lasts | Spread of the song's step in it | Longest frame |
+|---|---|---|---|
+| off | 605 frames, about 10 s, two extra images | 0.4 to 2.7 ms | 54 ms, as it ended |
+| on | 17 frames each of 3 times | gone within a third of a second | 33 ms, the probe's own extra image |
+
+Without the probe: no frame dropped on the UHD 630 in a window, nor on a GTX 1050 at 1080p.
+
+**Revisit if:** the frames not shown in the log's summary (every 3000 frames) grow in a game that runs well.

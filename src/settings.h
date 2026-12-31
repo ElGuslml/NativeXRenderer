@@ -349,10 +349,11 @@ class Settings final : public rex::SettingOwner {
                     "next commands (D154)");
   // renderer.cpp
   REX_SETTING(bool, display_queue_drain, true,
-              "With the record thread (D154) and V-Sync: when the display's queue holds a frame more than it "
-                    "needs (the frame before still unfinished at 16 Presents in a row while the GPU works under 80 % of "
-                    "the interval), one frame is not shown, which ends the frame of latency and the uneven frame times "
-                    "it brought (D172); false: never");
+              "With V-Sync: when the display's queue holds a frame more than it needs (16 Presents in a row that "
+                    "wait for the window's image with the frames before finished, D-next-19; or, with the record thread, "
+                    "D154, with the frame before still unfinished while the GPU works under 80 % of the interval, D172), "
+                    "one frame is not shown, which ends the frame of latency and the uneven frame times it brought; "
+                    "false: never");
   // renderer.cpp
   REX_SETTING(i32, record_delay, 0,
               "Testing the record stage (record_queue.h): the DiligentCore calls the renderer has turned into "

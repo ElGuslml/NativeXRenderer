@@ -135,12 +135,16 @@ class Device {
   // kCoverCheck presents.
   bool WindowCoversDisplay();
   void KeepWindowTaller();
+  void FollowRivaTuner(bool first);
   static constexpr int kCoverCheck = 30;
   int cover_check_ = 0;
   bool covers_display_ = true;
-  // D-next-18: an integrated GPU presents as itself, the window's height once it was made a row taller than its display (0 while it is
+  // D-next-18: an integrated GPU draws, it presents as itself (not while RivaTuner runs), the swap chain has to be made
+  // again for a change of that; the window's height once it was made a row taller than its display (0 while it is
   // not), and the presents left until the window is looked at.
+  bool integrated_ = false;
   bool integrated_present_ = false;
+  bool remake_swap_chain_ = false;
   uint32_t taller_height_ = 0;
   int taller_check_ = 0;
   std::string present_mode_;
