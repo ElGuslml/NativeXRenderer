@@ -243,6 +243,7 @@ Pin a tag. When you report a problem, quote the startup line, for example `Nativ
 | [GHAeroRecomp](https://github.com/ElGuslml/GHAeroRecomp) | Guitar Hero: Aerosmith |
 | [KameoRecomp](https://github.com/ElGuslml/KameoRecomp) | Kameo: Elements of Power |
 | [PiratesAtWorldsEndRecomp](https://github.com/ElGuslml/PiratesAtWorldsEndRecomp) | Pirates of the Caribbean: At World's End |
+| [Brick Band](https://github.com/ArtixXery/brickband) | LEGO Rock Band |
 
 Using it in your project? Open a pull request to add it.
 
